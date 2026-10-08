@@ -1,5 +1,6 @@
 appId: com.apple.markdesk
 productName: MarkDesk
+buildNumber: "1"
 copyright: Copyright © 2026 Apple
 directories:
   output: release
@@ -20,7 +21,7 @@ mac:
 win:
   target: nsis
   icon: build/icon.ico
-  artifactName: "${productName}-${version}-win-x64-setup.${ext}"
+  artifactName: "${productName}-${buildVersion}-win-x64-setup.${ext}"
 publish:
   provider: github
   owner: kalen2482

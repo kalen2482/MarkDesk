@@ -2,6 +2,36 @@
 
 All notable changes to MarkDesk are documented here.
 
+## [0.2.9.1] - 2026-10-08
+
+### 中文
+
+#### 新增与改进
+
+- 新增一套与 MarkDesk 品牌 Logo 一致的 Microsoft Store/MSIX PNG 磁贴资源，覆盖方形、宽磁贴、Store Logo、常用缩放比例和任务栏目标尺寸。
+- Windows 安装包使用 `0.2.9.1` 四段文件版本和对应文件名，便于区分本次热修复构建。
+
+#### 修复
+
+- 修复在可视化编辑器中剪切文字或表格内容后，点击撤销或按 `Ctrl+Z` 无法恢复刚剪切内容的问题。
+- 剪切前会先提交仍在等待同步的编辑内容，剪切完成后立即记录删除结果，确保撤销历史包含完整的前后状态。
+
+> 说明：`0.2.9.1` 是 Windows 四段构建号，应用基础 SemVer 仍为 `0.2.9`。已安装 `0.2.9` 的用户需要手动下载此热修复安装包；后续标准 SemVer 版本将继续支持应用内自动更新。
+
+### English
+
+#### Added and improved
+
+- Added a complete Microsoft Store/MSIX PNG tile asset set matching the MarkDesk brand logo, including square and wide tiles, Store logos, common scale variants, and taskbar target sizes.
+- The Windows installer now uses the four-part `0.2.9.1` file version and matching filename to identify this hotfix build.
+
+#### Fixed
+
+- Fixed Undo and `Ctrl+Z` failing to restore text or table content cut from the visual editor.
+- Pending visual edits are now committed before a cut and the deletion is recorded immediately afterward, preserving both sides of the operation in MarkDesk's undo history.
+
+> Note: `0.2.9.1` is a four-part Windows build identifier while the underlying application SemVer remains `0.2.9`. Existing `0.2.9` users must download this hotfix manually; later standard SemVer releases will continue to support in-app automatic updates.
+
 ## [0.2.9] - 2026-09-04
 
 ### 中文

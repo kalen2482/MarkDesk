@@ -292,9 +292,9 @@ export const Preview: React.FC<PreviewProps> = ({
     }
   }, [content, editable, onHeadingClick])
 
-  const syncPreviewToMarkdown = useCallback(() => {
+  const syncPreviewToMarkdown = useCallback((force = false) => {
     if (!editable || !onHtmlChange) return
-    if (isInternalUpdate.current) return
+    if (!force && isInternalUpdate.current) return
     if (!previewRef.current) return
 
     try {
@@ -319,7 +319,7 @@ export const Preview: React.FC<PreviewProps> = ({
     const inputType = (event?.nativeEvent as InputEvent | undefined)?.inputType
     if (inputType === 'deleteByCut') {
       debounceTimer.current = null
-      syncPreviewToMarkdown()
+      syncPreviewToMarkdown(true)
       return
     }
 
@@ -327,6 +327,23 @@ export const Preview: React.FC<PreviewProps> = ({
       syncPreviewToMarkdown()
     }, 500) // 500ms debounce
   }, [editable, onHtmlChange, syncPreviewToMarkdown])
+
+  // Chromium owns the native cut operation inside contenteditable, while
+  // MarkDesk owns the Markdown undo stack. Flush the DOM once before the
+  // browser removes the selection (including any still-debounced typing), then
+  // force another sync after the native cut has completed. This gives Undo two
+  // adjacent snapshots: immediately before and immediately after the cut.
+  const handleCut = useCallback(() => {
+    if (!editable || !previewRef.current) return
+
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current)
+      debounceTimer.current = null
+    }
+
+    syncPreviewToMarkdown(true)
+    requestAnimationFrame(() => syncPreviewToMarkdown(true))
+  }, [editable, syncPreviewToMarkdown])
 
   // Paste Markdown as Markdown rather than as literal contenteditable text.
   // Plain text is canonical; rich HTML is converted only when plain text is
@@ -454,6 +471,7 @@ export const Preview: React.FC<PreviewProps> = ({
         contentEditable={editable}
         suppressContentEditableWarning
         onInput={handleInput}
+        onCut={handleCut}
         onPaste={handlePaste}
         onKeyDown={handleKeyDown}
         spellCheck={settings.spellCheck}
