@@ -451,6 +451,72 @@
   overflow-y: hidden;
 }
 
+/* ── Typography Theme Presets ── */
+.md-preview-theme-github {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+  line-height: 1.65;
+}
+.md-preview-theme-github h1,
+.md-preview-theme-github h2 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+}
+.dark .md-preview-theme-github h1,
+.dark .md-preview-theme-github h2 {
+  border-bottom-color: rgba(255, 255, 255, 0.12);
+}
+.md-preview-theme-github blockquote {
+  border-left: 4px solid #d0d7de;
+  color: #57606a;
+}
+
+.md-preview-theme-academic {
+  font-family: 'Georgia', 'Songti SC', 'SimSun', 'Noto Serif CJK SC', serif;
+  line-height: 1.85;
+  letter-spacing: 0.01em;
+}
+.md-preview-theme-academic h1 {
+  text-align: center;
+  font-weight: 700;
+  margin-bottom: 1.2em;
+}
+.md-preview-theme-academic h2,
+.md-preview-theme-academic h3 {
+  font-family: 'Georgia', 'Source Han Serif SC', 'SimSun', serif;
+  font-weight: 700;
+}
+.md-preview-theme-academic p {
+  text-align: justify;
+}
+.md-preview-theme-academic blockquote {
+  border-left: 3px solid #6b7280;
+  font-style: italic;
+}
+
+.md-preview-container-sepia {
+  background-color: #fbf6ec !important;
+}
+.dark .md-preview-container-sepia {
+  background-color: #201c18 !important;
+}
+.md-preview-theme-sepia {
+  color: #3b2f24;
+  font-family: 'LXGW WenKai', 'Kaiti SC', 'PingFang SC', 'Microsoft YaHei', Georgia, serif;
+  line-height: 1.8;
+}
+.dark .md-preview-theme-sepia {
+  color: #e4d8c8;
+}
+.md-preview-theme-sepia blockquote {
+  border-left-color: #b47b38;
+  background: rgba(180, 123, 56, 0.06);
+  padding: 8px 16px;
+  border-radius: 0 6px 6px 0;
+}
+.md-preview-theme-sepia code {
+  background: rgba(120, 82, 34, 0.09);
+}
+
 /* ── Contenteditable preview styles ── */
 .contenteditable-preview {
   outline: none;

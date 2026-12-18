@@ -2,6 +2,118 @@
 
 All notable changes to MarkDesk are documented here.
 
+## [0.5.0] - 2026-12-18
+
+> **升级提示 / Upgrade Notice**：v0.5.0 已将桌面底层架构从 Electron 重构迁移为 Rust + Tauri 2，**从 v0.4.0 及更早版本升级时请先卸载旧版 MarkDesk，再重新安装 v0.5.0**。
+
+### 中文
+
+#### 架构升级（Rust + Tauri 2）
+
+- **桌面端内核全面迁移至 Rust + Tauri 2**：复用系统原生 WebView2 渲染引擎，取代 Electron 内置 Chromium，安装包体积从 71 MB 断崖式降至约 5~8 MB，内存占用与冷启动速度显著优化。
+- **全功能零损失完整迁移**：文件读写与系统对话框、`.md/.markdown/.mdx` 文件关联与单实例拉起、本地文件夹工作区目录树、基于 `notify` 的外部文件变更监听、本地异常崩溃自动恢复、`assets/` 图片相对路径复制、PDF / 长图 PNG 导出、多窗口标签页拖出分离、未保存关闭确认守卫及在线更新检查均已由 Rust 原生实现。
+- **前端桥接层无缝兼容**：新增 `src/utils/desktopBridge.ts` 统一封装 Tauri 2 `invoke`/`listen` 与 `convertFileSrc`，保留完整 React 编辑与排版体验。
+
+### English
+
+#### Architecture Upgrade (Rust + Tauri 2)
+
+- **Migrated desktop backend to Rust + Tauri 2**: Uses the OS native WebView2 runtime instead of bundling Chromium, drastically shrinking the Windows installer size from ~71 MB to ~5–8 MB with lower RAM usage and faster cold starts.
+- **100% Feature Parity**: Native Rust implementations for file I/O & dialogs, `.md/.markdown/.mdx` file associations & single-instance forwarding, local folder workspace tree, `notify`-based external file watcher, local crash recovery, sibling `assets/` image copy, PDF & long PNG export, multi-window tab detachment, unsaved close guard, and update checks.
+- **Seamless Frontend Bridge**: Added `src/utils/desktopBridge.ts` mapping Tauri 2 `invoke`/`listen` and `convertFileSrc` with zero loss of editing or typography features.
+
+## [0.4.0] - 2026-12-01
+
+### 中文
+
+#### 新增与改进
+
+- **安装包大幅瘦身（零功能损失）**：将仅由前端打包的依赖移至 `devDependencies`（主进程 `dependencies` 仅保留 `electron-updater`），剔除 `app.asar` 中约 139 MB 冗余模块；精简 Chromium 语言包至应用支持的 7 种语言并启用 NSIS 最高压缩率（`compression: maximum`）。
+- **本地文件夹工作区 & `Ctrl+P` 快速切换**：侧边栏「文件」面板支持打开本地文件夹、展示可折叠目录树、工作区内直接新建 Markdown 文件与刷新目录；新增 `Ctrl+P` 命令面板模糊搜索并快速切换已打开标签、工作区文件与最近文件。
+- **可视化模式 `/` 斜杠命令 & 划词浮动工具栏**：在可视化编辑区输入 `/` 可弹出 Notion 风格快捷插入菜单（标题、列表、表格、代码块、公式、Mermaid、提示块、分隔线，支持方向键/回车）；选中文字时在选区上方弹出浮动格式条（加粗/斜体/删除线/行内代码/高亮/超链接）。
+- **一键复制为富文本 & 导出长图 PNG**：导出菜单新增「复制为富文本」（自动内联样式，直接粘贴至微信公众号、飞书、Notion 或邮件）与「导出为长图 (.png)」。
+- **外部文件变更监听**：自动监听已打开的本地磁盘文件，当文件被 Git 或外部工具修改时顶部弹出非阻塞提示条，支持一键「重新加载」或「保留当前版本」。
+- **4 套排版主题预设**：设置中新增「排版主题」（Notion 极简 / GitHub 技术 / 学术论文 / 护眼暖纸），右侧预览与 HTML / PDF / PNG 导出及富文本复制同步生效。
+- **异常崩溃自动恢复（纯本地）**：未保存文档的草稿定时写入本地 `userData` 恢复快照；正常保存或退出时自动清除；仅在异常崩溃后下次启动提示是否恢复草稿。
+
+#### 修复
+
+- 修复通过系统默认程序双击打开新 `.md` 文件时，可能误恢复上一次关闭的旧文件并抢占当前焦点的竞态问题（#1）。
+- 修复 2.5K 分辨率及 125% 缩放下查找/替换面板输入框挤压右侧按钮、且面板遮挡工具栏的 UI 布局问题（#2）。
+
+### English
+
+#### Added and improved
+
+- **Major installer size reduction (zero feature loss)**: Moved frontend-only packages to `devDependencies` (keeping only `electron-updater` in runtime `dependencies`), removing ~139 MB of redundant `node_modules` from `app.asar`, trimmed Chromium locales to the 7 supported app languages, and enabled `compression: maximum`.
+- **Local Folder Workspace & `Ctrl+P` Quick Open**: Open a local folder in the Files sidebar to browse a collapsible Markdown directory tree, create new `.md` files inline, and fuzzy-switch across open tabs, workspace files, and recent files via `Ctrl+P`.
+- **Visual Mode `/` Slash Commands & Floating Selection Toolbar**: Type `/` in the visual editor for a keyboard-navigable Notion-style insert menu, and select text to reveal a floating quick-format bubble bar (Bold, Italic, Strikethrough, Code, Highlight, Link).
+- **One-Click Rich Text Copy & Long PNG Export**: Added "Copy as Rich Text" (inline-styled HTML ready for WeChat, Feishu, Notion, and email) and "Export as Long Image (.png)".
+- **External Disk Change Detection**: Watches open disk files and shows a non-blocking banner to reload or keep the current buffer when modified externally (e.g. `git pull` or another editor).
+- **4 Curated Typography Themes**: Added Notion Minimal, GitHub Technical, Academic Paper, and Warm Sepia presets applied consistently to preview, HTML/PDF/PNG export, and rich-text copy.
+- **Local-Only Crash Recovery**: Periodically writes dirty drafts to a local `userData` recovery snapshot, automatically cleared on normal save or exit, and prompts to restore only after an unexpected crash.
+
+#### Fixed
+
+- Fixed a startup race where double-clicking a `.md` file via OS file association could reopen the previously closed file and steal focus from the newly opened document (#1).
+- Fixed the Find & Replace panel layout under 2.5K / 125% DPI scaling where inputs lacked `min-w-0`, pushing action buttons out of alignment, and repositioned the panel below the tab bar so it never overlaps the toolbar (#2).
+
+## [0.3.0] - 2026-12-01
+
+### 中文
+
+#### 新增与改进
+
+- 关闭包含未保存修改的单个标签页时新增保存确认弹窗，避免误关丢失编辑内容。
+- 已保存的本地文档插入图片时，默认将图片复制到同级 `assets/` 目录并写入相对路径（`./assets/...`），不再向源码写入大段 Base64；未保存草稿自动回退 Base64。
+- 全面增强 HTML 与 PDF 导出：自动内联 KaTeX 公式样式与代码高亮主题、导出前将 Mermaid 图表渲染为内联 SVG、对文档标题进行 HTML 转义，并修复跨平台本地相对图片路径解析。
+- 状态栏换行符（`LF` / `CRLF` / `CR`）与 Markdown 方言（`GFM` / `CommonMark` / `Original`）接入真实读写与解析逻辑；编码区改为只读 `UTF-8` 标识。
+- 可视化模式新增内置「插入超链接」弹窗，替代 Electron 不支持的原生 `window.prompt()`。
+- 优化代码高亮与大文档性能：`highlight.js` 迁移为按需加载核心 + 26 种常用语言（体积削减约 97%）；优化源码行号测量与 300ms 撤销栈输入合并，撤销回已保存内容时自动清除未保存标记。
+- Electron 主进程文件读写迁移为异步 I/O，强化 `file:save` 路径与扩展名校验，支持自动更新弹窗中英文切换并确保重启安装不被关窗拦截器阻塞。
+- 升级应用内自动更新体验：发现新版本与下载完成时发送系统通知；点击「立即更新」后在右下角展示实时后台下载进度条（含百分比、已下载大小与下载速度）并同步显示 Windows 任务栏进度，下载完成后提供浮层一键「立即重启安装」提醒。
+- 优化工具栏自适应宽度分档策略：将原本整块折叠的次级工具栏拆分为 8 档渐进式收起层级（高级插入 → 基础插入 → 块级排版 → 颜色 → 行内扩展 → 顶部工具 → 精简可选），显著减少中等窗口宽度下的空白浪费。
+- 更新「关于 MarkDesk」窗口，新增版本、开源协议、项目主页展示与快捷检查更新入口。
+
+#### 修复
+
+- 修复可视化模式同步回写时，块级数学公式 `$$...$$` 被错误坍缩为 `$...$` 以及含 `$&` 文本泄露内部占位符的问题。
+- 修复 Markdown 预处理正则污染围栏代码块/行内代码，以及普通货币文本（如 `$5 and $10`）被误判为行内公式的问题。
+- 修复 `[TOC]` 目录未按标题层级嵌套、以及 `~~~` 围栏代码块内标题被误提取的问题。
+- 修复源码编辑器中任务列表 `- [ ]` 回车无法续行、`Shift+Tab` 误删光标前正文、对称引号无法跳过闭合符，以及多行取消缩进/清除标题的选区偏移越界问题。
+- 修复专注模式（Zen Mode）下关闭含未保存文档的窗口时未弹出确认框导致无法关闭的问题。
+- 修复查找面板无匹配时显示 `1/0`、CapsLock 开启时快捷键失效、全局 `Ctrl+Z` 误拦截输入框撤销、以及切换语言时误译大纲标题与整树重建的问题。
+- 修复单元测试工具链（Vitest）配置冲突，新增覆盖 Markdown 管线、导出、换行符与 Electron 安全的自动化回归测试。
+
+> 说明：`0.3.0` 为标准 SemVer 正式版本，支持通过应用内自动更新检测、下载并安装。
+
+### English
+
+#### Added and improved
+
+- Added a save-confirmation dialog when closing an individual tab with unsaved changes so edits are not silently discarded.
+- Inserting local images into saved documents now copies them into a sibling `assets/` folder with portable relative paths (`./assets/...`) instead of bloating Markdown with large Base64 strings; unsaved drafts automatically fall back to Base64.
+- Upgraded HTML and PDF export to inline KaTeX and syntax-highlighting styles, render Mermaid diagrams into inline SVGs, escape HTML titles, and resolve local image paths across Windows and POSIX systems.
+- Wired the status bar line-ending selector (`LF` / `CRLF` / `CR`) to actual file detection/saving and the Markdown dialect selector (`GFM` / `CommonMark` / `Original`) to real rendering; encoding now displays a clear read-only `UTF-8` indicator.
+- Added an in-app Insert Link modal for visual editing to replace Electron-unsupported `window.prompt()`.
+- Improved highlight and large-document performance by migrating `highlight.js` to on-demand `core` + 26 language chunks (~97% smaller initial highlight payload), batching wrapped line-height measurements, coalescing rapid typing in undo history, and clearing dirty state when undoing back to the saved baseline.
+- Hardened the Electron main process with async `fs.promises` I/O, path/extension validation on `file:save`, localized update dialogs, and guaranteed window-close unlock during `quitAndInstall`.
+- Upgraded in-app automatic updates with native OS notifications, a non-blocking bottom-right download progress card (percentage, MB transferred, speed) synchronized with the Windows taskbar progress bar, and a one-click Restart & Install prompt when ready.
+- Refined responsive toolbar layout from coarse all-or-nothing collapse into 8 fine-grained progressive tiers so medium-width windows keep more tools visible without leaving large empty gaps.
+- Updated the About MarkDesk modal with version, license, repository homepage, and a direct Check for Updates action.
+
+#### Fixed
+
+- Fixed visual-mode sync corrupting block math `$$...$$` into `$...$` and leaking internal placeholder tokens when text contains `$&`.
+- Fixed Markdown preprocessors mutating fenced/inline code blocks and misparsing currency such as `$5 and $10` as inline KaTeX math.
+- Fixed `[TOC]` rendering flat lists instead of nested heading trees and `extractHeadings` not ignoring `~~~` fenced code blocks.
+- Fixed unreachable task-list Enter continuation (`- [ ]`), `Shift+Tab` deleting text before the cursor instead of leading indentation, symmetric quote skip-over, and multi-line unindent/heading-clear selection offsets.
+- Fixed Zen Mode omitting the unsaved-changes confirmation modal when closing the window.
+- Fixed the search panel displaying `1/0` on zero matches, CapsLock breaking shortcuts, global `Ctrl+Z` intercepting input fields, and language switching remounting the app tree or translating user outline headings.
+- Fixed the Vitest unit test toolchain conflict and expanded automated regression coverage across Markdown rendering, export, line endings, and Electron security.
+
+> Note: `0.3.0` is a standard SemVer release and supports in-app automatic updates.
+
 ## [0.2.9.1] - 2026-10-08
 
 ### 中文

@@ -82,19 +82,22 @@ export function removeLinePrefix(text: string, start: number, end: number, prefi
   const lines = text.split('\n')
   const startLine = text.slice(0, start).split('\n').length - 1
   const endLine = text.slice(0, end).split('\n').length - 1
+  const firstLineStart = lines.slice(0, startLine).reduce((sum, l) => sum + l.length + 1, 0)
 
   let charOffset = 0
+  let firstLineDelta = 0
   for (let i = startLine; i <= endLine; i++) {
     if (lines[i].startsWith(prefix)) {
       lines[i] = lines[i].slice(prefix.length)
       charOffset -= prefix.length
+      if (i === startLine) firstLineDelta = -prefix.length
     }
   }
 
   return {
     text: lines.join('\n'),
-    start: Math.max(0, start + charOffset),
-    end: Math.max(0, end + charOffset),
+    start: Math.max(firstLineStart, start + firstLineDelta),
+    end: Math.max(firstLineStart, end + charOffset),
   }
 }
 
@@ -102,6 +105,7 @@ export function setHeadingLevel(text: string, start: number, end: number, level:
   const lines = text.split('\n')
   const startLine = text.slice(0, start).split('\n').length - 1
   const endLine = text.slice(0, end).split('\n').length - 1
+  const firstLineStart = lines.slice(0, startLine).reduce((sum, l) => sum + l.length + 1, 0)
 
   let newStart = start
   let newEnd = end
@@ -115,12 +119,12 @@ export function setHeadingLevel(text: string, start: number, end: number, level:
     lines[i] = newPrefix + stripped
 
     if (i === startLine) {
-      newStart = start - oldPrefix.length + newPrefix.length
+      newStart = Math.max(firstLineStart, start - oldPrefix.length + newPrefix.length)
     }
     charDiff += newPrefix.length - oldPrefix.length
   }
 
-  newEnd = end + charDiff
+  newEnd = Math.max(newStart, end + charDiff)
 
   return {
     text: lines.join('\n'),

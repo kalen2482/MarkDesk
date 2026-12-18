@@ -1,7 +1,15 @@
 appId: com.apple.markdesk
 productName: MarkDesk
-buildNumber: "1"
 copyright: Copyright © 2026 Apple
+compression: maximum
+electronLanguages:
+  - zh-CN
+  - en-US
+  - ja
+  - ko
+  - fr
+  - de
+  - es
 directories:
   output: release
   buildResources: build
@@ -10,6 +18,7 @@ files:
   - electron/**/*
   - build/icon.ico
   - build/icon.icns
+  - build/icon.png
   - package.json
 mac:
   target:
@@ -21,7 +30,26 @@ mac:
 win:
   target: nsis
   icon: build/icon.ico
-  artifactName: "${productName}-${buildVersion}-win-x64-setup.${ext}"
+  artifactName: "${productName}-${version}-win-x64-setup.${ext}"
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: build/icons
+  category: Office
+  maintainer: Apple <kalen2482@users.noreply.github.com>
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
+  desktop:
+    Name: MarkDesk
+    Name[zh_CN]: MarkDesk
+    GenericName: Markdown Editor
+    GenericName[zh_CN]: Markdown 编辑器
+    Comment: A lightweight, local-first Markdown editor
+    Comment[zh_CN]: 轻量级纯本地 Markdown 编辑器
+    Icon: /usr/share/icons/hicolor/256x256/apps/markdesk.png
+    Keywords: markdown;editor;notes;md;文档;笔记;
+    Categories: Office;TextEditor;Utility;
+    MimeType: text/markdown;
 publish:
   provider: github
   owner: kalen2482
@@ -32,11 +60,33 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+appx:
+  applicationId: MarkDesk
+  displayName: MarkDesk
+  identityName: MicroApple.MarkDesk
+  publisher: "CN=F3C3E8B0-C7E9-4C98-BE41-5E8FD3B33BFB"
+  publisherDisplayName: MicroApple
+  backgroundColor: "#f4f8ff"
+  languages:
+    - zh-CN
+    - en-US
+    - ja-JP
+    - ko-KR
+    - fr-FR
+    - de-DE
+    - es-ES
+  artifactName: "${productName}-${version}-store-${arch}.${ext}"
 fileAssociations:
-  - ext:
-      - md
-      - markdown
-      - mdx
+  - ext: md
+    name: MarkDesk Markdown Document
+    role: Editor
+    mimeType: text/markdown
+    description: Markdown document opened with MarkDesk
+  - ext: markdown
+    name: MarkDesk Markdown Document
+    role: Editor
+    description: Markdown document opened with MarkDesk
+  - ext: mdx
     name: MarkDesk Markdown Document
     role: Editor
     description: Markdown document opened with MarkDesk

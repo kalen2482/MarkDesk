@@ -36,6 +36,6 @@ export const parseBackup = (text: string): MarkDeskBackup => {
     createdAt: typeof backup.createdAt === 'string' ? backup.createdAt : '',
     name: typeof backup.name === 'string' && backup.name.trim() ? backup.name : 'Restored.md',
     content: backup.content,
-    settings: backup.settings && typeof backup.settings === 'object' ? backup.settings : undefined,
+    settings: backup.settings && typeof backup.settings === 'object' && !Array.isArray(backup.settings) ? backup.settings : undefined,
   }
 }

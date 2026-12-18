@@ -48,6 +48,12 @@ const toolbarUiText: Record<string, Partial<Record<AppLanguage, string>>> = {
   '超链接': { en: 'Link', ja: 'リンク', ko: '링크', fr: 'Lien', de: 'Link', es: 'Enlace' },
   '图片': { en: 'Image', ja: '画像', ko: '이미지', fr: 'Image', de: 'Bild', es: 'Imagen' },
   '表格': { en: 'Table', ja: '表', ko: '표', fr: 'Tableau', de: 'Tabelle', es: 'Tabla' },
+  '在上方插入行': { en: 'Insert row above', ja: '上に行を挿入', ko: '위에 행 삽입', fr: 'Insérer une ligne au-dessus', de: 'Zeile darüber einfügen', es: 'Insertar fila arriba' },
+  '在下方插入行': { en: 'Insert row below', ja: '下に行を挿入', ko: '아래에 행 삽입', fr: 'Insérer une ligne en dessous', de: 'Zeile darunter einfügen', es: 'Insertar fila abajo' },
+  '删除行': { en: 'Delete row', ja: '行を削除', ko: '행 삭제', fr: 'Supprimer la ligne', de: 'Zeile löschen', es: 'Eliminar fila' },
+  '在左侧插入列': { en: 'Insert column left', ja: '左に列を挿入', ko: '왼쪽에 열 삽입', fr: 'Insérer une colonne à gauche', de: 'Spalte links einfügen', es: 'Insertar columna a la izquierda' },
+  '在右侧插入列': { en: 'Insert column right', ja: '右に列を挿入', ko: '오른쪽에 열 삽입', fr: 'Insérer une colonne à droite', de: 'Spalte rechts einfügen', es: 'Insertar columna a la derecha' },
+  '删除列': { en: 'Delete column', ja: '列を削除', ko: '열 삭제', fr: 'Supprimer la colonne', de: 'Spalte löschen', es: 'Eliminar columna' },
   '代码块': { en: 'Code block', ja: 'コードブロック', ko: '코드 블록', fr: 'Bloc de code', de: 'Codeblock', es: 'Bloque de código' },
   '分隔线': { en: 'Divider', ja: '区切り線', ko: '구분선', fr: 'Séparateur', de: 'Trennlinie', es: 'Separador' },
   '公式': { en: 'Formula', ja: '数式', ko: '수식', fr: 'Formule', de: 'Formel', es: 'Fórmula' },
@@ -118,7 +124,7 @@ const uiText: Record<string, Partial<Record<AppLanguage, string>>> = {
 export const translateUiText = (language: AppLanguage, value: string): string =>
   toolbarUiText[value]?.[language] || uiText[value]?.[language] || value
 
-const protectedSelector = 'textarea, input, pre, code, .markdown-preview, .contenteditable-preview, .preview-content'
+const protectedSelector = 'textarea, input, pre, code, .md-preview, .markdown-preview, .contenteditable-preview, .preview-content, [data-i18n-ignore]'
 const originalText = new WeakMap<Text, string>()
 const originalAttributes = new WeakMap<HTMLElement, Partial<Record<'title' | 'aria-label' | 'placeholder', string>>>()
 export const localizeApplicationUi = (language: AppLanguage, root: Node = document.body) => {
@@ -131,11 +137,13 @@ export const localizeApplicationUi = (language: AppLanguage, root: Node = docume
   nodes.forEach((node) => {
     const parent = node.parentElement
     if (!parent || parent.closest(protectedSelector)) return
-    const source = originalText.get(node) || node.nodeValue || ''
+    const source = originalText.get(node) ?? node.nodeValue ?? ''
     if (!originalText.has(node)) originalText.set(node, source)
     const trimmed = source.trim()
+    if (!trimmed) return
     const translated = translate(trimmed)
-    if (translated !== trimmed) node.nodeValue = source.replace(trimmed, translated)
+    const nextValue = translated !== trimmed ? source.replace(trimmed, translated) : source
+    if (node.nodeValue !== nextValue) node.nodeValue = nextValue
   })
   const elements: HTMLElement[] = []
   if (root instanceof HTMLElement && root.matches('[title], [aria-label], [placeholder]')) elements.push(root)

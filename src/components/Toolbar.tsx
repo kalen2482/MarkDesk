@@ -170,7 +170,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     const toolbar = toolbarRef.current
     if (!toolbar) return
     let frame = 0
+    let lastWidth = -1
     const fit = () => {
+      const width = toolbar.clientWidth
+      if (width === lastWidth) return
+      lastWidth = width
       const fitRun = ++toolbarFitRunRef.current
       cancelAnimationFrame(frame)
       const measure = (candidate: ToolbarDensity) => {
@@ -323,7 +327,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </button>
       </Tooltip>
       </div>
-      <div className={isToolbarGroupVisible('secondary', density) ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('inlineExtras', density) ? 'contents' : 'hidden'}>
       <Tooltip label="删除线" syntax="~~文本~~">
         <button className="tb-btn" onMouseDown={preventBlur} onClick={() => onAction('strikethrough')} aria-label="删除线">
           <StrikethroughIcon size={16} />
@@ -361,7 +365,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </button>
       </Tooltip>
       </div>
-      <div className={isToolbarGroupVisible('secondary', density) ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('blockExtras', density) ? 'contents' : 'hidden'}>
       <Tooltip label="任务列表" syntax="- [ ] 文本">
         <button className="tb-btn" onMouseDown={preventBlur} onClick={() => onAction('task-list')} aria-label="任务列表">
           <CheckListIcon size={16} />
@@ -390,7 +394,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       </div>
 
       {/* Color pickers */}
-      <div className={isToolbarGroupVisible('secondary', density) ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('colors', density) ? 'contents' : 'hidden'}>
       <div ref={colorRef} className="relative flex items-center gap-0.5">
         <Tooltip label="字体颜色">
           <button className="tb-btn relative" onMouseDown={preventBlur} onClick={() => setColorPanel(colorPanel === 'text' ? null : 'text')} aria-label="字体颜色" aria-expanded={colorPanel === 'text'}>
@@ -518,7 +522,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <ImageIcon size={16} />
         </button>
       </Tooltip>
-      <div className={density === 'full' ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('basicInsert', density) ? 'contents' : 'hidden'}>
       <Tooltip label="表格" shortcut="Ctrl+Shift+T">
         <button className="tb-btn" onMouseDown={preventBlur} onClick={() => onAction('table')} aria-label="表格">
           <TableIcon size={16} />
@@ -538,7 +542,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       <div className="tb-divider" role="separator" aria-orientation="vertical" />
 
       </div>
-      <div className={density === 'full' ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('advancedInsert', density) ? 'contents' : 'hidden'}>
       {/* Advanced insert buttons */}
       <Tooltip label="Mermaid 图表">
         <button className="tb-btn" onMouseDown={preventBlur} onClick={() => onAction('mermaid')} aria-label="Mermaid 图表">
@@ -658,7 +662,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* This fixed-width trailing area never participates in toolbar overflow. */}
       <div className="ml-auto flex items-center flex-shrink-0 gap-0.5 pl-1 bg-white dark:bg-dark-bg relative z-10">
-      <div className={isToolbarGroupVisible('secondary', density) ? 'contents' : 'hidden'}>
+      <div className={isToolbarGroupVisible('trailingUtils', density) ? 'contents' : 'hidden'}>
       {/* Search */}
       <Tooltip label="搜索" shortcut="Ctrl+F">
         <button className="tb-btn" onMouseDown={preventBlur} onClick={onSearchToggle} aria-label="搜索">
@@ -727,49 +731,40 @@ const MorePanel: React.FC<MorePanelProps> = ({ density, onAction, onSearch, onSh
   const [moreColorPanel, setMoreColorPanel] = useState<null | 'text' | 'bg'>(null)
   const hidden = hiddenToolbarGroups(density)
   const compactOptionalHidden = hidden.includes('compactOptional')
-  const secondaryHidden = hidden.includes('secondary')
-  const utilitiesHidden = hidden.includes('utilities')
+  const inlineExtrasHidden = hidden.includes('inlineExtras')
+  const blockExtrasHidden = hidden.includes('blockExtras')
+  const colorsHidden = hidden.includes('colors')
+  const basicInsertHidden = hidden.includes('basicInsert')
+  const advancedInsertHidden = hidden.includes('advancedInsert')
+  const trailingUtilsHidden = hidden.includes('trailingUtils')
+  const hasTypographyItems = compactOptionalHidden || inlineExtrasHidden || blockExtrasHidden || advancedInsertHidden
   return (
   <div className="absolute top-full right-0 mt-1 bg-white dark:bg-dark-surface border border-whisper-border dark:border-dark-border rounded-notion-card shadow-notion-deep py-2 z-50 w-[230px] max-h-[420px] overflow-y-auto" role="menu" aria-label={translateUiText(language, '更多工具')} onKeyDown={(event) => handleMenuNavigation(event, onClose, restoreFocus)}>
-    {(compactOptionalHidden || secondaryHidden || utilitiesHidden) && <>
+    {hasTypographyItems && <>
     <InsertSection title="排版">
       {compactOptionalHidden && <InsertItem icon={<ItalicIcon size={14} />} label="斜体" onClick={() => onAction('italic')} />}
       {compactOptionalHidden && <InsertItem icon={<OrderedListIcon size={14} />} label="有序列表" onClick={() => onAction('ordered-list')} />}
       {compactOptionalHidden && <InsertItem icon={<FontSizeUpIcon size={14} />} label="增大字号" onClick={() => onAction('font-size-up')} />}
       {compactOptionalHidden && <InsertItem icon={<FontSizeDownIcon size={14} />} label="减小字号" onClick={() => onAction('font-size-down')} />}
-      {secondaryHidden && <>
+      {inlineExtrasHidden && <>
       <InsertItem icon={<StrikethroughIcon size={14} />} label="删除线" onClick={() => onAction('strikethrough')} />
       <InsertItem icon={<UnderlineIcon size={14} />} label="下划线" onClick={() => onAction('underline')} />
       <InsertItem icon={<CodeIcon size={14} />} label="行内代码" onClick={() => onAction('code')} />
+      <InsertItem icon={<FormulaIcon size={14} />} label="公式" onClick={() => onAction('formula')} />
+      </>}
+      {blockExtrasHidden && <>
       <InsertItem icon={<QuoteIcon size={14} />} label="引用块" onClick={() => onAction('quote')} />
       <InsertItem icon={<CheckListIcon size={14} />} label="任务列表" onClick={() => onAction('task-list')} />
       <InsertItem icon={<OutdentIcon size={14} />} label="减少缩进" onClick={() => onAction('outdent')} />
       <InsertItem icon={<IndentIcon size={14} />} label="增加缩进" onClick={() => onAction('indent')} />
       <InsertItem icon={<HighlightIcon size={14} />} label="高亮标记" onClick={() => onAction('highlight')} />
       </>}
-      {utilitiesHidden && <InsertItem icon={<span className="text-base">🖌</span>} label="格式刷" onClick={() => onAction('format-painter')} />}
+      {advancedInsertHidden && <InsertItem icon={<span className="text-base">🖌</span>} label="格式刷" onClick={() => onAction('format-painter')} />}
     </InsertSection>
     </>}
-    {utilitiesHidden && <>
-    <InsertDivider />
-    <InsertSection title="插入内容">
-      <InsertItem icon={<TableIcon size={14} />} label="表格" onClick={() => onAction('table')} />
-      <InsertItem icon={<CodeBlockIcon size={14} />} label="代码块" onClick={() => onAction('codeblock')} />
-      <InsertItem icon={<HrIcon size={14} />} label="分隔线" onClick={() => onAction('hr')} />
-    </InsertSection>
-    <InsertDivider />
-    <InsertSection title="高级格式">
-      <InsertItem icon={<MermaidIcon size={14} />} label="Mermaid 图表" onClick={() => onAction('mermaid')} />
-      <InsertItem icon={<CalloutIcon size={14} />} label="提示块" onClick={() => onAction('callout')} />
-      <InsertItem icon={<FootnoteIcon size={14} />} label="脚注" onClick={() => onAction('footnote')} />
-      <InsertItem icon={<TocIcon size={14} />} label="目录" onClick={() => onAction('toc')} />
-      <InsertItem icon={<EmojiIcon size={14} />} label="表情符号" onClick={onEmoji} />
-    </InsertSection>
-    </>}
-    {secondaryHidden && <>
+    {colorsHidden && <>
     <InsertDivider />
     <InsertSection title="排版">
-      <InsertItem icon={<FormulaIcon size={14} />} label="公式" onClick={() => onAction('formula')} />
       <InsertItem icon={<ColorIcon size={14} />} label="字体颜色" onClick={() => setMoreColorPanel(moreColorPanel === 'text' ? null : 'text')} />
       {moreColorPanel === 'text' && (
         <MoreColorPalette
@@ -783,6 +778,26 @@ const MorePanel: React.FC<MorePanelProps> = ({ density, onAction, onSearch, onSh
         <MoreColorPalette colors={PRESET_BG_COLORS} onSelect={(color) => onAction('bg-color', color)} />
       )}
     </InsertSection>
+    </>}
+    {basicInsertHidden && <>
+    <InsertDivider />
+    <InsertSection title="插入内容">
+      <InsertItem icon={<TableIcon size={14} />} label="表格" onClick={() => onAction('table')} />
+      <InsertItem icon={<CodeBlockIcon size={14} />} label="代码块" onClick={() => onAction('codeblock')} />
+      <InsertItem icon={<HrIcon size={14} />} label="分隔线" onClick={() => onAction('hr')} />
+    </InsertSection>
+    </>}
+    {advancedInsertHidden && <>
+    <InsertDivider />
+    <InsertSection title="高级格式">
+      <InsertItem icon={<MermaidIcon size={14} />} label="Mermaid 图表" onClick={() => onAction('mermaid')} />
+      <InsertItem icon={<CalloutIcon size={14} />} label="提示块" onClick={() => onAction('callout')} />
+      <InsertItem icon={<FootnoteIcon size={14} />} label="脚注" onClick={() => onAction('footnote')} />
+      <InsertItem icon={<TocIcon size={14} />} label="目录" onClick={() => onAction('toc')} />
+      <InsertItem icon={<EmojiIcon size={14} />} label="表情符号" onClick={onEmoji} />
+    </InsertSection>
+    </>}
+    {trailingUtilsHidden && <>
     <InsertDivider />
     <InsertSection title="工具">
       <InsertItem icon={<SearchIcon size={14} />} label="搜索" onClick={onSearch} />

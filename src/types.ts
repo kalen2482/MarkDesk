@@ -2,6 +2,7 @@ export type DisplayMode = 'edit' | 'preview' | 'split' | 'visual'
 export type DefaultDisplayMode = DisplayMode | 'last'
 
 export type ThemeMode = 'light' | 'dark'
+export type PreviewTheme = 'notion' | 'github' | 'academic' | 'sepia'
 
 export type AppLanguage = 'zh-CN' | 'en' | 'ja' | 'ko' | 'fr' | 'de' | 'es'
 
@@ -44,6 +45,22 @@ export interface Settings {
   spellCheck: boolean
   defaultDisplayMode: DefaultDisplayMode
   autoCheckUpdates: boolean
+  previewTheme: PreviewTheme
+}
+
+export interface WorkspaceNode {
+  name: string
+  path: string
+  kind: 'file' | 'directory'
+  children?: WorkspaceNode[]
+}
+
+export interface RecoveryDraft {
+  id: string
+  name: string
+  content: string
+  filePath?: string
+  savedAt: number
 }
 
 export interface RecentFile {

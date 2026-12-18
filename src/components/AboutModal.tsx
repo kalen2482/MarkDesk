@@ -5,9 +5,10 @@ interface AboutModalProps {
   visible: boolean
   onClose: () => void
   version: string
+  onCheckForUpdates?: () => void
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ visible, onClose, version }) => {
+export const AboutModal: React.FC<AboutModalProps> = ({ visible, onClose, version, onCheckForUpdates }) => {
   const closeBtnRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -63,16 +64,40 @@ export const AboutModal: React.FC<AboutModalProps> = ({ visible, onClose, versio
             </div>
           </div>
 
-          <div className="space-y-3 text-sm">
+          <div className="space-y-2.5 text-sm">
+            <div className="flex items-center gap-2">
+              <span className="w-16 text-warm-gray-400 flex-shrink-0">版本</span>
+              <span className="text-near-black dark:text-dark-text font-medium">v{version}</span>
+            </div>
             <div className="flex items-center gap-2">
               <span className="w-16 text-warm-gray-400 flex-shrink-0">作者</span>
               <span className="text-near-black dark:text-dark-text font-medium">Apple</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-16 text-warm-gray-400 flex-shrink-0">协议</span>
+              <span className="text-near-black dark:text-dark-text">Apache-2.0</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-16 text-warm-gray-400 flex-shrink-0">主页</span>
+              <span className="text-notion-blue dark:text-blue-400 truncate">github.com/kalen2482/MarkDesk</span>
             </div>
           </div>
 
           <p className="mt-5 text-xs leading-relaxed text-warm-gray-400">
             一款纯本地、隐私优先的 Markdown 编辑器。所有数据保存在你的电脑上，无需登录、不上传云端。
           </p>
+
+          {onCheckForUpdates && (
+            <div className="mt-5 flex justify-end border-t border-whisper-border dark:border-dark-border pt-4">
+              <button
+                type="button"
+                onClick={onCheckForUpdates}
+                className="rounded-md bg-notion-blue px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-600 transition-colors"
+              >
+                检查更新
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

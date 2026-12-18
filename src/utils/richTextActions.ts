@@ -7,6 +7,15 @@
  * which triggers the debounced htmlToMarkdown → onHtmlChange pipeline.
  */
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 // Check if there's a selection inside the contenteditable preview
 export function getPreviewSelection(): Selection | null {
   const sel = window.getSelection()
@@ -171,13 +180,13 @@ export function rtUnderline() {
 export function rtCode() {
   if (!ensureFocus()) return
   const text = getSelectedTextOrPlaceholder('行内代码')
-  insertHtmlAtCursor(`<code>${text}</code>`)
+  insertHtmlAtCursor(`<code>${escapeHtml(text)}</code>`)
 }
 
 export function rtHighlight() {
   if (!ensureFocus()) return
   const text = getSelectedTextOrPlaceholder('高亮文本')
-  insertHtmlAtCursor(`<mark>${text}</mark>`)
+  insertHtmlAtCursor(`<mark>${escapeHtml(text)}</mark>`)
 }
 
 export function rtHeading(level: number) {
@@ -209,7 +218,7 @@ export function rtOrderedList() {
 export function rtTaskList() {
   if (!ensureFocus()) return
   const text = getSelectedTextOrPlaceholder('待办事项')
-  insertHtmlAtCursor(`<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" disabled> ${text}</li></ul>`)
+  insertHtmlAtCursor(`<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" disabled> ${escapeHtml(text)}</li></ul>`)
 }
 
 export function rtQuote() {
@@ -219,22 +228,21 @@ export function rtQuote() {
   if (preview) preview.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-export function rtLink() {
+export function rtLink(url?: string, label?: string) {
   if (!ensureFocus()) return
-  const text = getSelectedTextOrPlaceholder('链接文本')
-  const url = prompt('请输入链接地址', 'https://')
-  if (url) {
-    insertHtmlAtCursor(`<a href="${url}">${text}</a>`)
-  }
+  if (!url || !url.trim()) return
+  const safeUrl = url.trim()
+  if (/^\s*javascript:/i.test(safeUrl)) return
+  const text = label?.trim() || getSelectedTextOrPlaceholder('链接文本')
+  insertHtmlAtCursor(`<a href="${escapeHtml(safeUrl)}">${escapeHtml(text)}</a>`)
 }
 
-export function rtImage() {
+export function rtImage(url?: string, alt?: string) {
   if (!ensureFocus()) return
-  const url = prompt('请输入图片地址', 'https://')
-  if (url) {
-    const alt = prompt('请输入图片描述（可留空）', '图片')
-    insertHtmlAtCursor(`<img src="${url}" alt="${alt || ''}" />`)
-  }
+  if (!url || !url.trim()) return
+  const safeUrl = url.trim()
+  if (/^\s*javascript:/i.test(safeUrl)) return
+  insertHtmlAtCursor(`<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt || '')}" />`)
 }
 
 export function rtTable() {

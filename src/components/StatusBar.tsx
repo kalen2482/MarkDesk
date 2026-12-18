@@ -24,13 +24,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   encoding,
   lineEnding,
   dialect,
-  onEncodingChange,
+  onEncodingChange: _onEncodingChange,
   onLineEndingChange,
   onDialectChange,
 }) => {
   const getBtnId = (type: string) => `status-${type}-btn`
   const readingTime = getReadingTime(wordCount)
-  const [openMenu, setOpenMenu] = useState<'encoding' | 'lineEnding' | 'dialect' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'lineEnding' | 'dialect' | null>(null)
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -43,7 +43,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
-  const encodings = ['UTF-8', 'GBK', 'GB2312', 'Big5', 'Shift_JIS']
   const lineEndings = ['LF', 'CRLF', 'CR']
   const dialects = ['GFM', 'CommonMark', 'Original']
 
@@ -63,27 +62,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       <div className="flex items-center gap-4" aria-label={`光标位置 行 ${cursorLine + 1} 列 ${cursorColumn + 1}`}>
         <span>行 {cursorLine + 1}, 列 {cursorColumn + 1}</span>
 
-        {/* Encoding dropdown */}
-        <div className="relative">
-          <button
-            id={getBtnId('encoding')}
-            aria-haspopup="true"
-            aria-expanded={openMenu === 'encoding'}
-            className="hover:text-near-black dark:hover:text-dark-text transition-colors"
-            onClick={() => setOpenMenu(openMenu === 'encoding' ? null : 'encoding')}
-          >
-            {encoding}
-          </button>
-          {openMenu === 'encoding' && (
-            <Dropdown ariaLabelledBy={getBtnId('encoding')}>
-              {encodings.map((enc) => (
-                <DropdownItem key={enc} active={enc === encoding} onClick={() => { onEncodingChange(enc); setOpenMenu(null) }}>
-                  {enc}
-                </DropdownItem>
-              ))}
-            </Dropdown>
-          )}
-        </div>
+        {/* Encoding indicator (UTF-8) */}
+        <span className="text-warm-gray-400 dark:text-dark-text-muted" title="UTF-8">
+          {encoding}
+        </span>
 
         {/* Line ending dropdown */}
         <div className="relative">

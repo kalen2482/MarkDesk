@@ -207,6 +207,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ visible, settings,
           </Section>
 
           <Section title="预览">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-sm text-near-black dark:text-dark-text">排版主题</div>
+                <div className="text-xs text-warm-gray-300 mt-0.5">同时应用于右侧预览与导出文档</div>
+              </div>
+              <select
+                value={local.previewTheme || 'notion'}
+                onChange={(e) => update('previewTheme', e.target.value as Settings['previewTheme'])}
+                className="rounded-notion border border-whisper-border bg-white px-2 py-1.5 text-sm text-near-black outline-none focus:border-notion-blue dark:border-dark-border dark:bg-dark-bg dark:text-dark-text"
+                aria-label="排版主题"
+              >
+                <option value="notion">Notion 极简</option>
+                <option value="github">GitHub 技术</option>
+                <option value="academic">学术论文</option>
+                <option value="sepia">护眼暖纸</option>
+              </select>
+            </div>
             <ToggleRow
               label="滚动同步"
               desc="编辑器与预览区滚动联动"

@@ -4,6 +4,7 @@ node_modules/
 MarkDesk/
 dist/
 release*/
+src-tauri/target/
 *.log
 *.tsbuildinfo
 *.timestamp-*.mjs

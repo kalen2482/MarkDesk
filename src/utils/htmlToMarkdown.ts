@@ -302,19 +302,19 @@ export function htmlToMarkdown(html: string): string {
   // Convert with Turndown
   let result = turndown.turndown(cleanedHtml)
 
-  // Restore mermaid placeholders
+  // Restore mermaid placeholders (use callback to avoid $& / $$ interpretation)
   mermaidPlaceholders.forEach((md, i) => {
-    result = result.replace(`MERMAIDPLACEHOLDER${i}END`, md)
+    result = result.replace(`MERMAIDPLACEHOLDER${i}END`, () => md)
   })
 
   // Restore katex block placeholders
   katexBlockPlaceholders.forEach((md, i) => {
-    result = result.replace(`KATEXBLOCKPLACEHOLDER${i}END`, md)
+    result = result.replace(`KATEXBLOCKPLACEHOLDER${i}END`, () => md)
   })
 
   // Restore katex inline placeholders
   katexInlinePlaceholders.forEach((md, i) => {
-    result = result.replace(`KATEXINLINEPLACEHOLDER${i}END`, md)
+    result = result.replace(`KATEXINLINEPLACEHOLDER${i}END`, () => md)
   })
 
   // Clean up generated Markdown first, then restore pasted source last so its
@@ -325,7 +325,7 @@ export function htmlToMarkdown(html: string): string {
     .replace(/\n+$/, '\n')
 
   pastePlaceholders.forEach((md, i) => {
-    result = result.replace(`MARKDESKPASTEPLACEHOLDER${i}END`, md)
+    result = result.replace(`MARKDESKPASTEPLACEHOLDER${i}END`, () => md)
   })
 
   return result

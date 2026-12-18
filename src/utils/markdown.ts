@@ -42,29 +42,85 @@ const resetPh = () => { _phCounter = 0 }
 const ph = () => `MDPHX${++_phCounter}MDPHX`
 
 /**
+ * Resolve a local Markdown image URL against the document's absolute path in a
+ * cross-platform way (Windows drive paths & POSIX root paths).
+ */
+function toDesktopFileUrl(absPath: string): string {
+  const convertHook =
+    typeof window !== 'undefined'
+      ? (window as unknown as { __MARKDESK_CONVERT_FILE_SRC__?: (p: string) => string })
+          .__MARKDESK_CONVERT_FILE_SRC__
+      : undefined
+  if (convertHook) {
+    return convertHook(absPath)
+  }
+  const prefix = absPath.startsWith('/') ? 'file://' : 'file:///'
+  return encodeURI(`${prefix}${absPath}`)
+}
+
+export function resolveLocalImageUrl(url: string, sourcePath: string): string {
+  // Check Windows drive paths BEFORE URI scheme check (`C:\...` starts with `C:`).
+  if (/^[a-z]:[\\/]/i.test(url)) {
+    return toDesktopFileUrl(url.replace(/\\/g, '/'))
+  }
+  if (/^(?:[a-z][a-z\d+.-]*:|#|\/\/)/i.test(url)) return url
+  // Already an absolute POSIX path (e.g. /Users/alice/a.png)
+  if (url.startsWith('/')) {
+    return toDesktopFileUrl(url)
+  }
+  const normalizedSource = sourcePath.replace(/\\/g, '/')
+  const dir = normalizedSource.replace(/\/[^/]*$/, '')
+  const segments = `${dir}/${url.replace(/\\/g, '/')}`.split('/')
+  const resolved: string[] = []
+  for (const segment of segments) {
+    if (segment === '' || segment === '.') {
+      if (resolved.length === 0 && normalizedSource.startsWith('/')) resolved.push('')
+      continue
+    }
+    if (segment === '..') {
+      if (resolved.length > 1 || (resolved.length === 1 && !/^[a-z]:$/i.test(resolved[0]) && resolved[0] !== '')) {
+        resolved.pop()
+      }
+      continue
+    }
+    resolved.push(segment)
+  }
+  const joined = resolved.join('/')
+  return toDesktopFileUrl(joined)
+}
+
+/**
  * Main render pipeline:
  * 1. Pre-process: KaTeX math, ==highlight==, [TOC], footnotes
  * 2. marked parse
  * 3. Post-process: replace placeholders
  */
-export function renderMarkdown(content: string, sourcePath?: string): string {
+export function renderMarkdown(content: string, sourcePath?: string, dialect?: string): string {
   resetPh()
   const placeholders: Map<string, string> = new Map()
+  const codeProtections: Map<string, string> = new Map()
+  const protectCode = (raw: string) => {
+    const key = ph()
+    codeProtections.set(key, raw)
+    return key
+  }
+
+  // ── 0. Protect fenced code blocks (``` or ~~~) and inline code (`...`) ──
+  // Prevents math, highlight, footnote, [TOC], and Setext preprocessors from
+  // mutating code snippets.
+  let safeSource = content
+    .replace(/(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n[\s\S]*?\n\2\3[ \t]*(?=\n|$)/g, (match) => protectCode(match))
+    .replace(/(`+)([^\n`]+?)\1/g, (match) => protectCode(match))
 
   const imageSources: string[] = []
   let sourceImageIndex = 0
   const processedImagePaths = sourcePath
-    ? content.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g, (match, alt, url) => {
-        if (/^(?:[a-z][a-z\d+.-]*:|#|\/\/)/i.test(url)) return match
+    ? safeSource.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g, (match, alt, url) => {
+        if (!/^[a-z]:[\\/]/i.test(url) && /^(?:[a-z][a-z\d+.-]*:|#|\/\/)/i.test(url)) return match
         imageSources.push(url)
-        const directory = sourcePath.replace(/[\\/][^\\/]*$/, '')
-        const absolutePath = /^[a-z]:[\\/]/i.test(url)
-          ? url
-          : `${directory}\\${url.replace(/^\.?[\\/]/, '')}`
-        const fileUrl = `file:///${absolutePath.replace(/\\/g, '/')}`
-        return `![${alt}](${encodeURI(fileUrl)})`
+        return `![${alt}](${resolveLocalImageUrl(url, sourcePath)})`
       })
-    : content
+    : safeSource
 
   // ── 1. Footnotes: collect definitions & references ──
   const embeddedImageProcessed = processedImagePaths.replace(/!\[([^\]]*)\]\((data:image\/(?:png|jpeg|gif|webp|svg\+xml|bmp);base64,[A-Za-z0-9+/=]+)\)/gi, (_match, alt, dataUrl) => {
@@ -98,8 +154,8 @@ export function renderMarkdown(content: string, sourcePath?: string): string {
     }
   })
 
-  // ── 3. Inline math $...$ (not preceded/followed by $) ──
-  processed = processed.replace(/(?<!\$)\$(?!\$)(.+?)\$/g, (match, tex) => {
+  // ── 3. Inline math $...$ (Pandoc/Obsidian boundary rules to avoid currency like "$5 and $10") ──
+  processed = processed.replace(/(?<!\$)\$(?!\$)(?!\s)((?:[^$\n]*?[^\s$\\]|[^\s$\\]))\$(?!\d)/g, (match, tex) => {
     try {
       const rawTex = tex.trim()
       const html = katex.renderToString(rawTex, { displayMode: false, throwOnError: false })
@@ -138,14 +194,21 @@ export function renderMarkdown(content: string, sourcePath?: string): string {
 
   // ── 5. [TOC] ──
   const tocHeadings = extractHeadings(content)
+  const tocTree = buildHeadingTree(tocHeadings)
   processed = processed.replace(/\[TOC\]/g, () => {
     const key = ph()
-    placeholders.set(key, `<div class="md-toc-wrapper" data-md-src="[TOC]">${generateTocHtml(tocHeadings)}</div>`)
+    placeholders.set(key, `<div class="md-toc-wrapper" data-md-src="[TOC]">${generateTocHtml(tocTree)}</div>`)
     return key
   })
 
+  // Restore protected code blocks before marked.parse so marked renders them natively.
+  for (const [key, rawCode] of codeProtections) {
+    processed = processed.replace(key, () => rawCode)
+  }
+
   // ── 6. Parse with marked ──
-  let html = marked.parse(processed, { async: false }) as string
+  const useGfm = dialect !== 'CommonMark' && dialect !== 'Original'
+  let html = marked.parse(processed, { async: false, gfm: useGfm }) as string
 
   // Keep the original local path so visual editing round-trips back to the
   // Markdown source rather than persisting an absolute file:// URL.
@@ -164,9 +227,9 @@ export function renderMarkdown(content: string, sourcePath?: string): string {
     return heading ? `<h${level}${attributes} data-line="${heading.line}">` : tag
   })
 
-  // ── 7. Replace placeholders ──
+  // ── 7. Replace placeholders (use callback to avoid $& / $$ interpretation) ──
   for (const [key, val] of placeholders) {
-    html = html.replace(key, val)
+    html = html.replace(key, () => val)
   }
 
   // ── 8. Append footnotes list at end ──
@@ -202,14 +265,18 @@ function generateTocHtml(headings: HeadingNode[]): string {
 export function extractHeadings(content: string): HeadingNode[] {
   const lines = content.split('\n')
   const headings: HeadingNode[] = []
-  let inCodeBlock = false
+  let fenceChar: '`' | '~' | null = null
 
   lines.forEach((line, index) => {
-    if (line.trim().startsWith('```')) {
-      inCodeBlock = !inCodeBlock
+    const trimmed = line.trim()
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/)
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0] as '`' | '~'
+      if (!fenceChar) fenceChar = ch
+      else if (fenceChar === ch) fenceChar = null
       return
     }
-    if (inCodeBlock) return
+    if (fenceChar) return
 
     const match = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/)
     if (match) {

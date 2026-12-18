@@ -11,11 +11,15 @@ interface TitleBarProps {
   onToggleTheme: () => void
   onNewFile: () => void
   onOpenFile: () => void
+  onOpenFolder?: () => void
+  onQuickOpen?: () => void
   onSave: () => void
   onSaveAs: () => void
   onExportMD: () => void
   onExportHTML: () => void
   onExportPDF: () => void
+  onExportPNG?: () => void
+  onCopyRichText?: () => void
   onExportBackup: () => void
   onImportBackup: () => void
   onZenMode: () => void
@@ -36,11 +40,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onToggleTheme,
   onNewFile,
   onOpenFile,
+  onOpenFolder,
+  onQuickOpen,
   onSave,
   onSaveAs,
   onExportMD,
   onExportHTML,
   onExportPDF,
+  onExportPNG,
+  onCopyRichText,
   onExportBackup,
   onImportBackup,
   onZenMode,
@@ -77,6 +85,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const menuItems: MenuItem[] = [
     { label: '新建文件', shortcut: 'Ctrl+N', onClick: () => { onNewFile(); setMenuOpen(false) } },
     { label: '打开文件', shortcut: 'Ctrl+O', onClick: () => { onOpenFile(); setMenuOpen(false) } },
+    ...(onOpenFolder ? [{ label: '打开文件夹…', onClick: () => { onOpenFolder(); setMenuOpen(false) } }] : []),
+    ...(onQuickOpen ? [{ label: '快速切换文件', shortcut: 'Ctrl+P', onClick: () => { onQuickOpen(); setMenuOpen(false) }, divider: true }] : []),
     { label: '保存', shortcut: 'Ctrl+S', onClick: () => { onSave(); setMenuOpen(false) }, divider: true },
     { label: '另存为', shortcut: 'Ctrl+Shift+S', onClick: () => { onSaveAs(); setMenuOpen(false) } },
   ]
@@ -172,6 +182,29 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     >
                       PDF (.pdf)
                     </button>
+                    {onExportPNG && (
+                      <button
+                        role="menuitem"
+                        className="flex items-center w-full px-3 py-1.5 text-sm text-near-black dark:text-dark-text hover:bg-warm-white dark:hover:bg-white/5 transition-colors"
+                        onMouseDown={preventBlur}
+                        onClick={() => { onExportPNG(); setMenuOpen(false); setExportOpen(false) }}
+                      >
+                        长图 (.png)
+                      </button>
+                    )}
+                    {onCopyRichText && (
+                      <>
+                        <div role="separator" className="my-1 mx-2 h-px bg-whisper-border dark:bg-dark-border" />
+                        <button
+                          role="menuitem"
+                          className="flex items-center w-full px-3 py-1.5 text-sm text-near-black dark:text-dark-text hover:bg-warm-white dark:hover:bg-white/5 transition-colors"
+                          onMouseDown={preventBlur}
+                          onClick={() => { onCopyRichText(); setMenuOpen(false); setExportOpen(false) }}
+                        >
+                          复制为富文本
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -190,7 +223,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Center: file name */}
-      <div className="flex-1 flex items-center justify-center" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}>
+      <div
+        data-tauri-drag-region
+        className="flex-1 flex items-center justify-center"
+        style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+      >
         <div className="flex items-center gap-2 text-sm">
           <span className="font-medium text-near-black dark:text-dark-text">
             {fileName}

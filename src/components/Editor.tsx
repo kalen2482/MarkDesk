@@ -96,6 +96,30 @@ export const Editor: React.FC<EditorProps> = ({
       const beforeCursor = ta.value.substring(0, start)
       const currentLine = beforeCursor.split('\n').pop() || ''
 
+      // Task list: - [ ] item (must run BEFORE unordered list check)
+      const tlMatch = currentLine.match(/^(\s*)([-*+])\s+\[[ xX]\]\s+/)
+      if (tlMatch) {
+        e.preventDefault()
+        const indent = tlMatch[1]
+        const marker = tlMatch[2]
+        const lineContent = currentLine.replace(/^(\s*)([-*+])\s+\[[ xX]\]\s+/, '')
+        if (lineContent.trim() === '') {
+          const newValue = ta.value.substring(0, start - currentLine.length) + indent + ta.value.substring(end)
+          onChange(newValue)
+          requestAnimationFrame(() => {
+            ta.selectionStart = ta.selectionEnd = start - currentLine.length + indent.length
+          })
+        } else {
+          const insertion = '\n' + indent + marker + ' [ ] '
+          const newValue = ta.value.substring(0, start) + insertion + ta.value.substring(end)
+          onChange(newValue)
+          requestAnimationFrame(() => {
+            ta.selectionStart = ta.selectionEnd = start + insertion.length
+          })
+        }
+        return
+      }
+
       // Unordered list: - item
       const ulMatch = currentLine.match(/^(\s*)([-*+])\s+/)
       if (ulMatch) {
@@ -143,21 +167,6 @@ export const Editor: React.FC<EditorProps> = ({
         }
         return
       }
-
-      // Task list: - [ ] item
-      const tlMatch = currentLine.match(/^(\s*)([-*+])\s+\[[ x]\]\s+/)
-      if (tlMatch) {
-        e.preventDefault()
-        const indent = tlMatch[1]
-        const marker = tlMatch[2]
-        const insertion = '\n' + indent + marker + ' [ ] '
-        const newValue = ta.value.substring(0, start) + insertion + ta.value.substring(end)
-        onChange(newValue)
-        requestAnimationFrame(() => {
-          ta.selectionStart = ta.selectionEnd = start + insertion.length
-        })
-        return
-      }
     }
 
     // Tab key: insert spaces
@@ -165,15 +174,18 @@ export const Editor: React.FC<EditorProps> = ({
       e.preventDefault()
       const tabStr = ' '.repeat(settings.tabSize)
       if (e.shiftKey) {
-        // Shift+Tab: remove indent
+        // Shift+Tab: remove leading spaces from the start of the current line
         const beforeCursor = ta.value.substring(0, start)
         const currentLine = beforeCursor.split('\n').pop() || ''
-        const removeCount = Math.min(settings.tabSize, currentLine.match(/^ */)?.[0].length || 0)
+        const lineStart = start - currentLine.length
+        const fullLine = ta.value.substring(lineStart).split('\n')[0] || ''
+        const removeCount = Math.min(settings.tabSize, fullLine.match(/^ */)?.[0].length || 0)
         if (removeCount > 0) {
-          const newValue = ta.value.substring(0, start - removeCount) + ta.value.substring(start)
+          const newValue = ta.value.substring(0, lineStart) + ta.value.substring(lineStart + removeCount)
+          const nextCursor = Math.max(lineStart, start - removeCount)
           onChange(newValue)
           requestAnimationFrame(() => {
-            ta.selectionStart = ta.selectionEnd = start - removeCount
+            ta.selectionStart = ta.selectionEnd = nextCursor
           })
         }
       } else if (start !== end) {
@@ -194,6 +206,15 @@ export const Editor: React.FC<EditorProps> = ({
           ta.selectionStart = ta.selectionEnd = start + tabStr.length
         })
       }
+      return
+    }
+
+    // Skip over closing bracket/quote if already right after cursor (must run
+    // BEFORE auto-pair so symmetric quotes/backticks can be skipped over).
+    const closeChars = ')]}"\'`'
+    if (closeChars.includes(e.key) && start === end && !e.ctrlKey && !e.metaKey && ta.value[start] === e.key) {
+      e.preventDefault()
+      ta.selectionStart = ta.selectionEnd = start + 1
       return
     }
 
@@ -225,14 +246,6 @@ export const Editor: React.FC<EditorProps> = ({
           ta.selectionStart = ta.selectionEnd = start + 1
         }
       })
-      return
-    }
-
-    // Skip over closing bracket if already there
-    const closeChars = ')]}"\'`'
-    if (closeChars.includes(e.key) && !e.ctrlKey && !e.metaKey && ta.value[start] === e.key) {
-      e.preventDefault()
-      ta.selectionStart = ta.selectionEnd = start + 1
       return
     }
 
@@ -345,27 +358,39 @@ export const Editor: React.FC<EditorProps> = ({
     highlights.scrollLeft = textarea.scrollLeft
   }, [content, currentSearchMatch, searchMatches, textareaRef])
 
-  // A wrapped logical line occupies more than one visual row. Mirror the
-  // textarea's text box so the gutter keeps each number beside its real line.
+  // A wrapped logical line occupies more than one visual row. Only measure when
+  // both line numbers and wordWrap are active, and batch via rAF to avoid
+  // synchronous layout thrash on every keystroke.
   useLayoutEffect(() => {
-    if (!settings.lineNumbers) return
+    if (!settings.lineNumbers || !settings.wordWrap) {
+      setLineHeights((current) => (current.length === 0 ? current : []))
+      return
+    }
     const mirror = wrapMeasureRef.current
     const textarea = textareaRef.current
     if (!mirror || !textarea) return
 
+    let frameId = 0
     const measure = () => {
-      const next = Array.from(mirror.children, (child) => (child as HTMLElement).getBoundingClientRect().height)
-      setLineHeights((current) => (
-        current.length === next.length && current.every((height, index) => Math.abs(height - next[index]) < 0.5)
-          ? current
-          : next
-      ))
+      cancelAnimationFrame(frameId)
+      frameId = requestAnimationFrame(() => {
+        if (!wrapMeasureRef.current) return
+        const next = Array.from(wrapMeasureRef.current.children, (child) => (child as HTMLElement).getBoundingClientRect().height)
+        setLineHeights((current) => (
+          current.length === next.length && current.every((height, index) => Math.abs(height - next[index]) < 0.5)
+            ? current
+            : next
+        ))
+      })
     }
 
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(textarea)
-    return () => observer.disconnect()
+    return () => {
+      cancelAnimationFrame(frameId)
+      observer.disconnect()
+    }
   }, [content, settings.fontFamily, settings.fontSize, settings.lineNumbers, settings.tabSize, settings.wordWrap, textareaRef])
 
   return (
@@ -390,9 +415,10 @@ export const Editor: React.FC<EditorProps> = ({
         </div>
       )}
 
-      {settings.lineNumbers && (
+      {settings.lineNumbers && settings.wordWrap && (
         <div
           ref={wrapMeasureRef}
+          data-i18n-ignore="true"
           className="invisible pointer-events-none absolute top-0 right-0 overflow-y-scroll p-4"
           style={{
             left: '3rem',

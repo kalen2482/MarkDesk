@@ -11,6 +11,7 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { ContextMenu } from './components/ContextMenu'
 import { ShortcutHelp } from './components/ShortcutHelp'
 import { AboutModal } from './components/AboutModal'
+import { QuickOpenModal } from './components/QuickOpenModal'
 import pkg from '../package.json'
 import { I18nProvider, localizeApplicationUi, tr } from './i18n'
 
@@ -20,6 +21,7 @@ declare global {
     electronAPI?: {
       platform: string
       notifyReady: () => void
+      getStartupFlags?: () => Promise<{ hasPendingFile: boolean; hasDetachedTab: boolean }>
       minimizeWindow: () => void
       toggleMaximizeWindow: () => void
       closeWindow: () => void
@@ -31,11 +33,32 @@ declare global {
       saveFile: (filePath: string, content: string) => Promise<{ success: boolean; path?: string; error?: string }>
       saveFileAs: (defaultName: string, content: string) => Promise<{ path?: string; error?: string } | null>
       exportPDF: (defaultName: string, html: string) => Promise<{ path?: string; error?: string } | null>
+      exportPNG?: (defaultName: string, html: string) => Promise<{ path?: string; error?: string } | null>
+      openFolderDialog?: () => Promise<{ rootPath: string; name: string; tree: WorkspaceNode[] } | null>
+      readWorkspaceTree?: (rootPath: string) => Promise<WorkspaceNode[]>
+      createWorkspaceFile?: (dirPath: string, fileName: string) => Promise<{ path?: string; name?: string; content?: string; error?: string }>
+      deleteWorkspaceFile?: (targetPath: string) => Promise<{ success: boolean; error?: string }>
+      watchFile?: (filePath: string) => void
+      unwatchFile?: (filePath: string) => void
+      onExternalFileChange?: (cb: (file: { path: string; content: string }) => void) => () => void
+      saveRecoveryDrafts?: (drafts: RecoveryDraft[]) => Promise<{ success: boolean }>
+      loadRecoveryDrafts?: () => Promise<RecoveryDraft[]>
+      clearRecoveryDrafts?: () => Promise<{ success: boolean }>
       detachTab: (tab: FileTab, screenPoint: { x: number; y: number }) => Promise<boolean>
       onDetachedTab: (cb: (tab: FileTab) => void) => () => void
-      configureUpdates: (enabled: boolean) => void
-      checkForUpdates: () => Promise<void>
-      onCloseRequested: (cb: () => void) => void
+      configureUpdates: (enabled: boolean, language?: string) => void
+      checkForUpdates: (language?: string) => Promise<void>
+      installUpdate?: () => void
+      onUpdateStatus?: (cb: (status: {
+        state: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+        version?: string
+        percent?: number
+        bytesPerSecond?: number
+        transferred?: number
+        total?: number
+        message?: string
+      }) => void) => () => void
+      onCloseRequested: (cb: () => void) => () => void
       cancelClose: () => void
       confirmClose: () => void
     }
@@ -46,8 +69,10 @@ const fileNameFromPath = (p: string) => p.split(/[\\/]/).pop() || p
 import { TabBar } from './components/TabBar'
 import { Resizer } from './components/Resizer'
 import type { ContextMenuItem } from './components/ContextMenu'
-import { extractHeadings, buildHeadingTree, countWords, renderMarkdown } from './utils/markdown'
-import { renderHighlightedHtml } from './utils/codeHighlight'
+import { extractHeadings, buildHeadingTree, countWords } from './utils/markdown'
+import { buildExportHtml, buildRichTextClipboardHtml } from './utils/exportDocument'
+import { detectLineEnding, normalizeLineEnding } from './utils/lineEnding'
+import type { LineEnding } from './utils/lineEnding'
 import { createBackup, parseBackup } from './utils/backup'
 import { shouldRestoreLastFile } from './utils/tabSession'
 
@@ -67,8 +92,8 @@ import {
   applyTextColor,
   applyBgColor,
 } from './utils/editorActions'
-import { capturePreviewRange, dispatchRtAction, insertImageAtPreviewRange, isPreviewFocused } from './utils/richTextActions'
-import type { AppLanguage, DisplayMode, ThemeMode, HeadingNode, SidebarTab, Settings, FileTab, RecentFile } from './types'
+import { capturePreviewRange, dispatchRtAction, insertImageAtPreviewRange, isPreviewFocused, restorePreviewRange, rtLink } from './utils/richTextActions'
+import type { AppLanguage, DisplayMode, ThemeMode, HeadingNode, SidebarTab, Settings, FileTab, RecentFile, WorkspaceNode, RecoveryDraft } from './types'
 
 const DEFAULT_SETTINGS: Settings = {
   fontSize: 14,
@@ -80,9 +105,11 @@ const DEFAULT_SETTINGS: Settings = {
   spellCheck: false,
   defaultDisplayMode: 'split',
   autoCheckUpdates: true,
+  previewTheme: 'notion',
 }
 
 const LAST_OPEN_FILE_KEY = 'markdesk-last-open-file'
+const WORKSPACE_ROOT_KEY = 'markdesk-workspace-root'
 
 let tabIdCounter = 0
 const genTabId = () => `tab-${++tabIdCounter}`
@@ -108,6 +135,18 @@ export default function App() {
   const allowStartupRestoreRef = useRef(true)
   const [closeConfirmVisible, setCloseConfirmVisible] = useState(false)
   const [closeSaving, setCloseSaving] = useState(false)
+  const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null)
+  const [tabCloseSaving, setTabCloseSaving] = useState(false)
+  const [linkDialog, setLinkDialog] = useState<{ visible: boolean; url: string; text: string; range: Range | null }>({ visible: false, url: 'https://', text: '', range: null })
+  const [updateStatus, setUpdateStatus] = useState<{
+    state: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+    version?: string
+    percent?: number
+    bytesPerSecond?: number
+    transferred?: number
+    total?: number
+    message?: string
+  }>({ state: 'idle' })
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0]
@@ -139,8 +178,8 @@ export default function App() {
     })
   }, [])
 
-  // ── History stack for undo/redo (per-tab) ──
-  const historyMapRef = useRef<Map<string, { stack: string[]; index: number }>>(new Map())
+  // ── History stack for undo/redo (per-tab, with typing coalescing & saved-baseline tracking) ──
+  const historyMapRef = useRef<Map<string, { stack: string[]; index: number; savedContent: string; lastPushAt: number }>>(new Map())
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
 
@@ -148,7 +187,8 @@ export default function App() {
     let h = historyMapRef.current.get(tabId)
     if (!h) {
       const tab = tabsRef.current.find((t) => t.id === tabId)
-      h = { stack: [tab?.content ?? ''], index: 0 }
+      const initial = tab?.content ?? ''
+      h = { stack: [initial], index: 0, savedContent: initial, lastPushAt: 0 }
       historyMapRef.current.set(tabId, h)
     }
     return h
@@ -164,16 +204,25 @@ export default function App() {
     updateHistoryFlagsForTab(activeTabId)
   }, [activeTabId, updateHistoryFlagsForTab])
 
-  const pushHistory = useCallback((newContent: string) => {
+  const pushHistory = useCallback((newContent: string, coalesce = false) => {
     const h = getHistory(activeTabId)
-    h.stack = h.stack.slice(0, h.index + 1)
+    const now = Date.now()
     if (h.stack[h.index] === newContent) return
+    h.stack = h.stack.slice(0, h.index + 1)
+    // Coalesce rapid consecutive typing into a single undo step within 300ms
+    if (coalesce && h.index > 0 && now - h.lastPushAt < 300) {
+      h.stack[h.index] = newContent
+      h.lastPushAt = now
+      updateHistoryFlags()
+      return
+    }
     h.stack.push(newContent)
     if (h.stack.length > 100) {
       h.stack.shift()
     } else {
       h.index++
     }
+    h.lastPushAt = now
     updateHistoryFlags()
   }, [getHistory, activeTabId, updateHistoryFlags])
 
@@ -181,12 +230,13 @@ export default function App() {
     const h = getHistory(activeTabId)
     if (h.index <= 0) return
     h.index--
+    const restored = h.stack[h.index]
     const ta = textareaRef.current
     const savedScroll = ta?.scrollTop ?? 0
     syncSourceRef.current = 'editor'
     setSyncSource('editor')
     suppressScrollSync.current = true
-    updateActiveTab((t) => ({ ...t, content: h.stack[h.index], isDirty: true }))
+    updateActiveTab((t) => ({ ...t, content: restored, isDirty: restored !== h.savedContent }))
     updateHistoryFlags()
     requestAnimationFrame(() => {
       if (ta) ta.scrollTop = savedScroll
@@ -198,12 +248,13 @@ export default function App() {
     const h = getHistory(activeTabId)
     if (h.index >= h.stack.length - 1) return
     h.index++
+    const restored = h.stack[h.index]
     const ta = textareaRef.current
     const savedScroll = ta?.scrollTop ?? 0
     syncSourceRef.current = 'editor'
     setSyncSource('editor')
     suppressScrollSync.current = true
-    updateActiveTab((t) => ({ ...t, content: h.stack[h.index], isDirty: true }))
+    updateActiveTab((t) => ({ ...t, content: restored, isDirty: restored !== h.savedContent }))
     updateHistoryFlags()
     requestAnimationFrame(() => {
       if (ta) ta.scrollTop = savedScroll
@@ -243,6 +294,15 @@ export default function App() {
   const [settingsVisible, setSettingsVisible] = useState(false)
   const [shortcutHelpVisible, setShortcutHelpVisible] = useState(false)
   const [aboutVisible, setAboutVisible] = useState(false)
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false)
+  const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(() => localStorage.getItem(WORKSPACE_ROOT_KEY))
+  const [workspaceName, setWorkspaceName] = useState<string | null>(() => {
+    const root = localStorage.getItem(WORKSPACE_ROOT_KEY)
+    return root ? fileNameFromPath(root) : null
+  })
+  const [workspaceTree, setWorkspaceTree] = useState<WorkspaceNode[]>([])
+  const [externalChange, setExternalChange] = useState<{ path: string; name: string; content: string } | null>(null)
+  const [recoveryDrafts, setRecoveryDrafts] = useState<RecoveryDraft[]>([])
   const [zenMode, setZenMode] = useState(false)
   const [cursorLine, setCursorLine] = useState(0)
   const [cursorColumn, setCursorColumn] = useState(0)
@@ -251,7 +311,7 @@ export default function App() {
   const [scrollSync, setScrollSync] = useState(0)
   const [activeHeadingLine, setActiveHeadingLine] = useState(0)
   const [encoding, setEncoding] = useState('UTF-8')
-  const [lineEnding, setLineEnding] = useState('LF')
+  const [lineEnding, setLineEnding] = useState<LineEnding>('LF')
   const [dialect, setDialect] = useState('GFM')
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(() => {
     try {
@@ -305,6 +365,10 @@ export default function App() {
   const stateRef = useRef({ zenMode: false, searchVisible: false, sidebarVisible: true, displayMode: 'split' as DisplayMode, syncSource: null as ('editor' | 'preview' | null) })
 
 
+  useEffect(() => {
+    localStorage.setItem('markdesk-recent', JSON.stringify(recentFiles))
+  }, [recentFiles])
+
   // Persist UI preferences only; documents are saved explicitly by the user.
   useEffect(() => {
     const handler = () => {
@@ -326,9 +390,12 @@ export default function App() {
   useEffect(() => {
     const api = window.electronAPI
     if (!api) return
-    api.onCloseRequested(() => {
+    return api.onCloseRequested(() => {
       if (tabsRef.current.some((tab) => tab.isDirty)) setCloseConfirmVisible(true)
-      else api.confirmClose()
+      else {
+        void api.clearRecoveryDrafts?.()
+        api.confirmClose()
+      }
     })
   }, [])
 
@@ -340,15 +407,16 @@ export default function App() {
     for (let index = 0; index < savedTabs.length; index += 1) {
       const tab = savedTabs[index]
       if (!tab.isDirty) continue
+      const payload = normalizeLineEnding(tab.content, lineEnding)
       if (tab.filePath) {
-        const result = await api.saveFile(tab.filePath, tab.content)
+        const result = await api.saveFile(tab.filePath, payload)
         if (!result?.success) {
           setCloseSaving(false)
           showNotice('error', tr(language, 'saveFailed'))
           return
         }
       } else {
-        const result = await api.saveFileAs(tab.name, tab.content)
+        const result = await api.saveFileAs(tab.name, payload)
         if (!result?.path) {
           setCloseSaving(false)
           if (result?.error) showNotice('error', tr(language, 'saveFailed'))
@@ -359,8 +427,9 @@ export default function App() {
       savedTabs[index] = { ...savedTabs[index], isDirty: false }
     }
     setTabs(savedTabs)
+    await api.clearRecoveryDrafts?.()
     api.confirmClose()
-  }, [language, showNotice])
+  }, [language, lineEnding, showNotice])
 
   // ── Derived data ──
   // Keep typing responsive in very large documents. The outline and statistics
@@ -452,7 +521,7 @@ export default function App() {
     syncSourceRef.current = 'editor'
     setSyncSource('editor')
     updateActiveTab((t) => ({ ...t, content: newContent, isDirty: true }))
-    pushHistory(newContent)
+    pushHistory(newContent, true)
   }, [pushHistory, updateActiveTab])
 
   // ── Content change handler (from contenteditable preview) ──
@@ -607,6 +676,11 @@ export default function App() {
 
     // ── Rich text mode: if preview is focused (visual/split mode), use execCommand ──
     if (isPreviewFocused()) {
+      if (action === 'link') {
+        const range = capturePreviewRange()
+        setLinkDialog({ visible: true, url: 'https://', text: range?.toString() || '', range })
+        return
+      }
       const handled = dispatchRtAction(action, value)
       if (handled) return
     }
@@ -735,7 +809,7 @@ export default function App() {
       case 'highlight': {
         const sel = text.slice(start, end) || '高亮文本'
         const insertion = `==${sel}==`
-        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + 3, end: start + sel.length + 3 }
+        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + 2, end: start + sel.length + 2 }
         break
       }
       case 'underline': {
@@ -761,12 +835,12 @@ export default function App() {
       }
       case 'callout': {
         const insertion = insertCallout('INFO')
-        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + insertion.length - 6, end: start + insertion.length - 6 }
+        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + insertion.length - 1, end: start + insertion.length - 1 }
         break
       }
       case 'footnote': {
         const insertion = insertFootnote()
-        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + insertion.length - 6, end: start + insertion.length - 6 }
+        result = { text: text.slice(0, start) + insertion + text.slice(end), start: start + insertion.length - 1, end: start + insertion.length - 1 }
         break
       }
       case 'toc': {
@@ -863,7 +937,7 @@ export default function App() {
     tabsRef.current = nextTabs
     setTabs(nextTabs)
     setActiveTabId(newTab.id)
-    historyMapRef.current.set(newTab.id, { stack: [''], index: 0 })
+    historyMapRef.current.set(newTab.id, { stack: [''], index: 0, savedContent: '', lastPushAt: 0 })
     updateHistoryFlagsForTab(newTab.id)
   }, [updateHistoryFlagsForTab])
 
@@ -905,17 +979,24 @@ export default function App() {
     if (await api.detachTab(tab, screenPoint)) removeTransferredTab(tabId)
   }, [removeTransferredTab])
 
-  const handleTabClose = useCallback((id: string) => {
+  const closeTabImmediately = useCallback((id: string) => {
     const currentTabs = tabsRef.current
     const closingTab = currentTabs.find((tab) => tab.id === id)
     const isSample = Boolean(closingTab && !closingTab.filePath && closingTab.content === SAMPLE_CONTENT)
+    // If the user explicitly closes the file recorded as last-open, clear the
+    // restore pointer so closing file A and later opening file B never reopens A.
+    if (closingTab?.filePath && localStorage.getItem(LAST_OPEN_FILE_KEY)?.toLowerCase() === closingTab.filePath.toLowerCase()) {
+      const remainingFileTab = currentTabs.find((tab) => tab.id !== id && tab.filePath)
+      if (remainingFileTab?.filePath) localStorage.setItem(LAST_OPEN_FILE_KEY, remainingFileTab.filePath)
+      else localStorage.removeItem(LAST_OPEN_FILE_KEY)
+    }
     if (currentTabs.length <= 1) {
-      if (!isSample) return
-      localStorage.setItem('markdesk-sample-dismissed', 'true')
+      if (!isSample && !closingTab?.isDirty && !closingTab?.filePath) return
+      if (isSample) localStorage.setItem('markdesk-sample-dismissed', 'true')
       const blankTab = createBlankStarterTab()
       tabsRef.current = [blankTab]
       historyMapRef.current.delete(id)
-      historyMapRef.current.set(blankTab.id, { stack: [''], index: 0 })
+      historyMapRef.current.set(blankTab.id, { stack: [''], index: 0, savedContent: '', lastPushAt: 0 })
       setTabs([blankTab])
       setActiveTabId(blankTab.id)
       updateHistoryFlagsForTab(blankTab.id)
@@ -931,11 +1012,21 @@ export default function App() {
       const newActive = newTabs[Math.min(idx, newTabs.length - 1)]
       setActiveTabId(newActive.id)
       if (!historyMapRef.current.has(newActive.id)) {
-        historyMapRef.current.set(newActive.id, { stack: [newActive.content], index: 0 })
+        historyMapRef.current.set(newActive.id, { stack: [newActive.content], index: 0, savedContent: newActive.content, lastPushAt: 0 })
       }
       updateHistoryFlagsForTab(newActive.id)
     }
   }, [activeTabId, updateHistoryFlagsForTab])
+
+  const handleTabClose = useCallback((id: string) => {
+    const closingTab = tabsRef.current.find((tab) => tab.id === id)
+    if (!closingTab) return
+    if (closingTab.isDirty) {
+      setPendingCloseTabId(id)
+      return
+    }
+    closeTabImmediately(id)
+  }, [closeTabImmediately])
 
   const handleTabClick = useCallback((id: string) => {
     allowStartupRestoreRef.current = false
@@ -970,10 +1061,23 @@ export default function App() {
       api.openFileDialog().then((file) => {
         if (!file) return
         const name = fileNameFromPath(file.path)
+        setLineEnding(detectLineEnding(file.content))
+        const pathKey = file.path.toLocaleLowerCase()
+        const existing = tabsRef.current.find((tab) => tab.filePath?.toLocaleLowerCase() === pathKey)
+        if (existing) {
+          setActiveTabId(existing.id)
+          updateHistoryFlagsForTab(existing.id)
+          addRecentFile(name, file.path)
+          return
+        }
         const newTab: FileTab = { id: genTabId(), name, content: file.content, isDirty: false, filePath: file.path }
-        setTabs((prev) => [...prev, newTab])
+        setTabs((prev) => {
+          const next = isUntouchedStarterTab(prev) ? [newTab] : [...prev, newTab]
+          tabsRef.current = next
+          return next
+        })
         setActiveTabId(newTab.id)
-        historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0 })
+        historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0, savedContent: file.content, lastPushAt: 0 })
         updateHistoryFlagsForTab(newTab.id)
         addRecentFile(name, file.path)
       })
@@ -992,7 +1096,7 @@ export default function App() {
         const newTab: FileTab = { id: genTabId(), name: file.name, content: text, isDirty: false, filePath: (file as any).path }
         setTabs((prev) => [...prev, newTab])
         setActiveTabId(newTab.id)
-        historyMapRef.current.set(newTab.id, { stack: [text], index: 0 })
+        historyMapRef.current.set(newTab.id, { stack: [text], index: 0, savedContent: text, lastPushAt: 0 })
         updateHistoryFlagsForTab(newTab.id)
         addRecentFile(file.name, (file as any).path || file.name)
       }
@@ -1009,7 +1113,7 @@ export default function App() {
       const newTab: FileTab = { id: genTabId(), name: file.name, content: text, isDirty: false, filePath: (file as any).path }
       setTabs((prev) => [...prev, newTab])
       setActiveTabId(newTab.id)
-      historyMapRef.current.set(newTab.id, { stack: [text], index: 0 })
+      historyMapRef.current.set(newTab.id, { stack: [text], index: 0, savedContent: text, lastPushAt: 0 })
       updateHistoryFlagsForTab(newTab.id)
       addRecentFile(file.name, (file as any).path || file.name)
     }
@@ -1044,13 +1148,16 @@ export default function App() {
 
   const saveDesktopTabAs = useCallback(async (tab: FileTab, savedContent: string) => {
     const api = window.electronAPI
-    if (!api || saveAsPendingRef.current.has(tab.id)) return
+    if (!api || saveAsPendingRef.current.has(tab.id)) return false
     saveAsPendingRef.current.add(tab.id)
     try {
-      const res = await api.saveFileAs(tab.name, savedContent)
+      const payload = normalizeLineEnding(savedContent, lineEnding)
+      const res = await api.saveFileAs(tab.name, payload)
       const savedPath = res?.path
       if (savedPath) {
         const savedName = fileNameFromPath(savedPath)
+        const h = historyMapRef.current.get(tab.id)
+        if (h) h.savedContent = savedContent
         updateTabById(tab.id, (current) => ({
           ...current,
           name: savedName,
@@ -1058,16 +1165,56 @@ export default function App() {
           isDirty: current.content !== savedContent,
         }))
         addRecentFile(savedName, savedPath)
+        return true
       } else if (res?.error) {
         showNotice('error', tr(language, 'saveFailed'))
       }
+      return false
     } finally {
       saveAsPendingRef.current.delete(tab.id)
     }
-  }, [addRecentFile, language, showNotice, updateTabById])
+  }, [addRecentFile, language, lineEnding, showNotice, updateTabById])
+
+  const savePendingTabAndClose = useCallback(async () => {
+    if (!pendingCloseTabId) return
+    const tab = tabsRef.current.find((item) => item.id === pendingCloseTabId)
+    if (!tab) {
+      setPendingCloseTabId(null)
+      return
+    }
+    const api = window.electronAPI
+    setTabCloseSaving(true)
+    try {
+      if (api) {
+        if (tab.filePath) {
+          const res = await api.saveFile(tab.filePath, normalizeLineEnding(tab.content, lineEnding))
+          if (!res?.success) {
+            showNotice('error', tr(language, 'saveFailed'))
+            return
+          }
+        } else {
+          const saved = await saveDesktopTabAs(tab, tab.content)
+          if (!saved) return
+        }
+      } else {
+        const blob = new Blob([normalizeLineEnding(tab.content, lineEnding)], { type: 'text/markdown;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = tab.name
+        a.click()
+        URL.revokeObjectURL(url)
+      }
+      setPendingCloseTabId(null)
+      closeTabImmediately(tab.id)
+    } finally {
+      setTabCloseSaving(false)
+    }
+  }, [closeTabImmediately, language, lineEnding, pendingCloseTabId, saveDesktopTabAs, showNotice])
 
   const handleSave = useCallback(() => {
     const api = window.electronAPI
+    const payload = normalizeLineEnding(content, lineEnding)
     if (api) {
       if (!activeTab.filePath) {
         void saveDesktopTabAs(activeTab, content)
@@ -1075,8 +1222,10 @@ export default function App() {
       }
       const targetTabId = activeTab.id
       const savedContent = content
-      api.saveFile(activeTab.filePath, savedContent).then((res) => {
+      api.saveFile(activeTab.filePath, payload).then((res) => {
         if (res?.success) {
+          const h = historyMapRef.current.get(targetTabId)
+          if (h) h.savedContent = savedContent
           updateTabById(targetTabId, (tab) => ({ ...tab, isDirty: tab.content !== savedContent }))
         } else {
           showNotice('error', tr(language, 'saveFailed'))
@@ -1084,7 +1233,7 @@ export default function App() {
       })
       return
     }
-    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+    const blob = new Blob([payload], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -1092,7 +1241,7 @@ export default function App() {
     a.click()
     URL.revokeObjectURL(url)
     updateActiveTab((tab) => ({ ...tab, isDirty: false }))
-  }, [activeTab, content, language, saveDesktopTabAs, showNotice, updateActiveTab, updateTabById])
+  }, [activeTab, content, language, lineEnding, saveDesktopTabAs, showNotice, updateActiveTab, updateTabById])
 
   const handleSaveAs = useCallback(() => {
     const api = window.electronAPI
@@ -1102,7 +1251,7 @@ export default function App() {
     }
     const fileName = prompt('请输入文件名', activeTab.name)
     if (!fileName) return
-    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+    const blob = new Blob([normalizeLineEnding(content, lineEnding)], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -1110,7 +1259,7 @@ export default function App() {
     a.click()
     URL.revokeObjectURL(url)
     updateActiveTab((tab) => ({ ...tab, name: fileName.endsWith('.md') ? fileName : fileName + '.md', isDirty: false }))
-  }, [activeTab, content, saveDesktopTabAs, updateActiveTab])
+  }, [activeTab, content, lineEnding, saveDesktopTabAs, updateActiveTab])
 
   const handleExportMD = handleSave
 
@@ -1137,7 +1286,7 @@ export default function App() {
         return next
       })
       setActiveTabId(restored.id)
-      historyMapRef.current.set(restored.id, { stack: [restored.content], index: 0 })
+      historyMapRef.current.set(restored.id, { stack: [restored.content], index: 0, savedContent: '', lastPushAt: 0 })
       if (backup.settings) setSettings((current) => ({ ...current, ...backup.settings } as Settings))
       allowStartupRestoreRef.current = false
       updateHistoryFlagsForTab(restored.id)
@@ -1171,53 +1320,34 @@ export default function App() {
   }, [language, restoreBackupText, showNotice])
 
   const handleExportHTML = useCallback(async () => {
-    const html = await renderHighlightedHtml(renderMarkdown(content))
-    const fullHTML = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${activeTab.name}</title>
-<style>
-body { font-family: -apple-system, system-ui, 'Segoe UI', sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: rgba(0,0,0,0.95); }
-pre { background: #f6f5f4; border-radius: 8px; padding: 16px; overflow-x: auto; }
-code { font-family: 'Consolas', monospace; background: rgba(0,0,0,0.05); padding: 0.15em 0.35em; border-radius: 3px; }
-pre code { background: transparent; padding: 0; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border: 1px solid rgba(0,0,0,0.1); padding: 8px 12px; }
-blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59; margin: 0; }
-</style>
-</head>
-<body>
-${html}
-</body>
-</html>`
+    const fullHTML = await buildExportHtml({
+      title: activeTab.name,
+      content,
+      sourcePath: activeTab.filePath,
+      dialect,
+      language,
+      previewTheme: settings.previewTheme,
+      forPdf: false,
+    })
     const blob = new Blob([fullHTML], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = activeTab.name.replace(/\.md$/, '.html')
+    a.download = activeTab.name.replace(/\.(md|markdown|mdx|txt)$/i, '') + '.html'
     a.click()
     URL.revokeObjectURL(url)
-  }, [content, activeTab.name])
+  }, [activeTab.filePath, activeTab.name, content, dialect, language, settings.previewTheme])
 
   const handleExportPDF = useCallback(async () => {
-    const printContent = await renderHighlightedHtml(renderMarkdown(content, activeTab.filePath))
-    const exportHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${activeTab.name}</title>
-<style>
-@page { size: A4; margin: 14mm; }
-html { background: #fff; }
-body { box-sizing: border-box; font-family: -apple-system, system-ui, 'Segoe UI', sans-serif; margin: 0; line-height: 1.6; color: rgba(0,0,0,0.95); }
-h1, h2, h3, h4, h5, h6 { break-after: avoid-page; }
-p, blockquote, pre, table { break-inside: avoid-page; }
-img { max-width: 100%; height: auto; }
-pre { background: #f6f5f4; border-radius: 8px; padding: 16px; overflow-x: auto; }
-code { font-family: 'Consolas', monospace; background: rgba(0,0,0,0.05); padding: 0.15em 0.35em; border-radius: 3px; }
-pre code { background: transparent; padding: 0; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border: 1px solid rgba(0,0,0,0.1); padding: 8px 12px; }
-blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59; margin: 0; }
-</style></head><body>${printContent}</body></html>`
+    const exportHtml = await buildExportHtml({
+      title: activeTab.name,
+      content,
+      sourcePath: activeTab.filePath,
+      dialect,
+      language,
+      previewTheme: settings.previewTheme,
+      forPdf: true,
+    })
 
     const api = window.electronAPI
     if (api?.exportPDF) {
@@ -1235,7 +1365,124 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
     win.document.write(exportHtml)
     win.document.close()
     setTimeout(() => { win.print() }, 500)
-  }, [content, activeTab.filePath, activeTab.name, showNotice])
+  }, [activeTab.filePath, activeTab.name, content, dialect, language, settings.previewTheme, showNotice])
+
+  const handleExportPNG = useCallback(async () => {
+    const api = window.electronAPI
+    if (!api?.exportPNG) {
+      showNotice('error', '长图导出仅在桌面端可用')
+      return
+    }
+    const exportHtml = await buildExportHtml({
+      title: activeTab.name,
+      content,
+      sourcePath: activeTab.filePath,
+      dialect,
+      language,
+      previewTheme: settings.previewTheme,
+      forPdf: false,
+    })
+    const defaultName = activeTab.name.replace(/\.(md|markdown|mdx|txt)$/i, '') + '.png'
+    const result = await api.exportPNG(defaultName, exportHtml)
+    if (result?.error) showNotice('error', `长图导出失败：${result.error}`)
+    else if (result?.path) showNotice('success', '长图 PNG 已导出')
+  }, [activeTab.filePath, activeTab.name, content, dialect, language, settings.previewTheme, showNotice])
+
+  const handleCopyRichText = useCallback(async () => {
+    try {
+      const { html, plainText } = await buildRichTextClipboardHtml({
+        content,
+        sourcePath: activeTab.filePath,
+        dialect,
+        previewTheme: settings.previewTheme,
+      })
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+        })
+        await navigator.clipboard.write([item])
+      } else {
+        await navigator.clipboard.writeText(plainText)
+      }
+      showNotice('success', '已复制为富文本（可直接粘贴至公众号/飞书/邮件）')
+    } catch {
+      showNotice('error', '复制富文本失败，请重试')
+    }
+  }, [activeTab.filePath, content, dialect, settings.previewTheme, showNotice])
+
+  // ── Workspace folder operations ──
+  const handleOpenFolder = useCallback(async () => {
+    const api = window.electronAPI
+    if (!api?.openFolderDialog) return
+    const result = await api.openFolderDialog()
+    if (!result) return
+    setWorkspaceRoot(result.rootPath)
+    setWorkspaceName(result.name)
+    setWorkspaceTree(result.tree)
+    localStorage.setItem(WORKSPACE_ROOT_KEY, result.rootPath)
+    setSidebarVisible(true)
+    setSidebarTab('files')
+  }, [])
+
+  const handleRefreshWorkspace = useCallback(async () => {
+    const api = window.electronAPI
+    if (!api?.readWorkspaceTree || !workspaceRoot) return
+    const tree = await api.readWorkspaceTree(workspaceRoot)
+    setWorkspaceTree(tree)
+  }, [workspaceRoot])
+
+  const handleOpenWorkspaceFile = useCallback((filePath: string) => {
+    const api = window.electronAPI
+    if (!api) return
+    api.openRecentFile(filePath).then((file) => {
+      if (!file) {
+        showNotice('error', tr(language, 'recentMissing'))
+        return
+      }
+      setLineEnding(detectLineEnding(file.content))
+      const existing = tabsRef.current.find((tab) => tab.filePath?.toLowerCase() === file.path.toLowerCase())
+      if (existing) {
+        allowStartupRestoreRef.current = false
+        setActiveTabId(existing.id)
+        updateHistoryFlagsForTab(existing.id)
+        return
+      }
+      const newTab: FileTab = { id: genTabId(), name: fileNameFromPath(file.path), content: file.content, isDirty: false, filePath: file.path }
+      setTabs((prev) => {
+        const next = isUntouchedStarterTab(prev) ? [newTab] : [...prev, newTab]
+        tabsRef.current = next
+        return next
+      })
+      setActiveTabId(newTab.id)
+      historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0, savedContent: file.content, lastPushAt: 0 })
+      allowStartupRestoreRef.current = false
+      updateHistoryFlagsForTab(newTab.id)
+      addRecentFile(newTab.name, file.path)
+    })
+  }, [addRecentFile, language, showNotice, updateHistoryFlagsForTab])
+
+  const handleCreateWorkspaceFile = useCallback(async (dirPath: string, fileName: string) => {
+    const api = window.electronAPI
+    if (!api?.createWorkspaceFile) return
+    const created = await api.createWorkspaceFile(dirPath, fileName)
+    if (created?.error || !created?.path) {
+      showNotice('error', `新建文件失败：${created?.error || '文件可能已存在'}`)
+      return
+    }
+    const newTab: FileTab = { id: genTabId(), name: created.name || fileNameFromPath(created.path), content: '', isDirty: false, filePath: created.path }
+    setTabs((prev) => {
+      const next = isUntouchedStarterTab(prev) ? [newTab] : [...prev, newTab]
+      tabsRef.current = next
+      return next
+    })
+    setActiveTabId(newTab.id)
+    historyMapRef.current.set(newTab.id, { stack: [''], index: 0, savedContent: '', lastPushAt: 0 })
+    allowStartupRestoreRef.current = false
+    updateHistoryFlagsForTab(newTab.id)
+    addRecentFile(newTab.name, created.path)
+    void handleRefreshWorkspace()
+  }, [addRecentFile, handleRefreshWorkspace, showNotice, updateHistoryFlagsForTab])
 
   // ── Search replace ──
   const handleSearchNavigate = useCallback((_index: number, start: number, end: number) => {
@@ -1369,7 +1616,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
           return next
         })
         setActiveTabId(newTab.id)
-        historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0 })
+        historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0, savedContent: file.content, lastPushAt: 0 })
         allowStartupRestoreRef.current = false
         updateHistoryFlagsForTab(newTab.id)
         addRecentFile(newTab.name, file.path)
@@ -1389,7 +1636,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
         const newTab: FileTab = { id: genTabId(), name: f.name, content: text, isDirty: false, filePath: (f as any).path }
         setTabs((prev) => [...prev, newTab])
         setActiveTabId(newTab.id)
-        historyMapRef.current.set(newTab.id, { stack: [text], index: 0 })
+        historyMapRef.current.set(newTab.id, { stack: [text], index: 0, savedContent: text, lastPushAt: 0 })
         allowStartupRestoreRef.current = false
         updateHistoryFlagsForTab(newTab.id)
       }
@@ -1486,27 +1733,31 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey
+      const key = e.key.toLowerCase()
       const s = stateRef.current
+      const target = e.target as HTMLElement | null
+      const inInputField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'SELECT'))
 
-      if (ctrl && e.key === 'n' && !e.shiftKey) { e.preventDefault(); handleNewFile(); return }
-      if (ctrl && e.key === 'o' && !e.shiftKey) { e.preventDefault(); handleOpenFile(); return }
-      if (ctrl && e.key === 's' && !e.shiftKey) { e.preventDefault(); handleSave(); return }
-      if (ctrl && e.shiftKey && e.key === 'S') { e.preventDefault(); handleSaveAs(); return }
-      if (ctrl && e.key === 'z' && !e.shiftKey) { e.preventDefault(); handleUndo(); return }
-      if ((ctrl && e.key === 'y') || (ctrl && e.shiftKey && e.key === 'Z')) { e.preventDefault(); handleRedo(); return }
-      if (ctrl && e.key === 'b' && !e.shiftKey) { e.preventDefault(); applyAction('bold'); return }
-      if (ctrl && e.key === 'i' && !e.shiftKey) { e.preventDefault(); applyAction('italic'); return }
-      if (ctrl && e.key === 'f' && !e.shiftKey) { e.preventDefault(); setSearchVisible(true); return }
-      if (ctrl && e.key === 'h' && !e.shiftKey) { e.preventDefault(); setSearchVisible(true); return }
-      if (ctrl && e.key === 'e' && !e.shiftKey) { e.preventDefault(); handleDisplayModeChange('edit'); return }
-      if (ctrl && e.key === 'r' && !e.shiftKey) { e.preventDefault(); handleDisplayModeChange('visual'); return }
-      if (ctrl && e.shiftKey && e.key === 'V') { e.preventDefault(); handleDisplayModeChange('visual'); return }
-      if (ctrl && e.key >= '1' && e.key <= '6') { e.preventDefault(); applyAction('heading', e.key); return }
-      if (ctrl && e.key === '0') { e.preventDefault(); applyAction('heading', '0'); return }
-      if (ctrl && e.shiftKey && e.key === 'M') { e.preventDefault(); setSidebarVisible(!s.sidebarVisible); return }
-      if (ctrl && e.shiftKey && e.key === 'K') { e.preventDefault(); applyAction('codeblock'); return }
-      if (ctrl && e.shiftKey && e.key === 'T') { e.preventDefault(); applyAction('table'); return }
-      if (ctrl && e.shiftKey && e.key === 'L') { e.preventDefault(); applyAction('link'); return }
+      if (ctrl && key === 'n' && !e.shiftKey) { e.preventDefault(); handleNewFile(); return }
+      if (ctrl && key === 'o' && !e.shiftKey) { e.preventDefault(); handleOpenFile(); return }
+      if (ctrl && key === 'p' && !e.shiftKey) { e.preventDefault(); setQuickOpenVisible(true); return }
+      if (ctrl && key === 's' && !e.shiftKey) { e.preventDefault(); handleSave(); return }
+      if (ctrl && e.shiftKey && key === 's') { e.preventDefault(); handleSaveAs(); return }
+      if (!inInputField && ctrl && key === 'z' && !e.shiftKey) { e.preventDefault(); handleUndo(); return }
+      if (!inInputField && ((ctrl && key === 'y') || (ctrl && e.shiftKey && key === 'z'))) { e.preventDefault(); handleRedo(); return }
+      if (!inInputField && ctrl && key === 'b' && !e.shiftKey) { e.preventDefault(); applyAction('bold'); return }
+      if (!inInputField && ctrl && key === 'i' && !e.shiftKey) { e.preventDefault(); applyAction('italic'); return }
+      if (ctrl && key === 'f' && !e.shiftKey) { e.preventDefault(); setSearchVisible(true); return }
+      if (ctrl && key === 'h' && !e.shiftKey) { e.preventDefault(); setSearchVisible(true); return }
+      if (ctrl && key === 'e' && !e.shiftKey) { e.preventDefault(); handleDisplayModeChange('edit'); return }
+      if (ctrl && key === 'r' && !e.shiftKey) { e.preventDefault(); handleDisplayModeChange('visual'); return }
+      if (ctrl && e.shiftKey && key === 'v') { e.preventDefault(); handleDisplayModeChange('visual'); return }
+      if (!inInputField && ctrl && e.key >= '1' && e.key <= '6') { e.preventDefault(); applyAction('heading', e.key); return }
+      if (!inInputField && ctrl && e.key === '0') { e.preventDefault(); applyAction('heading', '0'); return }
+      if (ctrl && e.shiftKey && key === 'm') { e.preventDefault(); setSidebarVisible(!s.sidebarVisible); return }
+      if (ctrl && e.shiftKey && key === 'k') { e.preventDefault(); applyAction('codeblock'); return }
+      if (ctrl && e.shiftKey && key === 't') { e.preventDefault(); applyAction('table'); return }
+      if (ctrl && e.shiftKey && key === 'l') { e.preventDefault(); applyAction('link'); return }
       if (ctrl && e.key === '=') { e.preventDefault(); handleZoomIn(); return }
       if (ctrl && e.key === '-') { e.preventDefault(); handleZoomOut(); return }
       if (ctrl && e.shiftKey && e.key === '/') { e.preventDefault(); setShortcutHelpVisible(true); return }
@@ -1524,9 +1775,11 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
   useEffect(() => {
     const api = window.electronAPI
     if (!api) return
+    let cancelled = false
     let openedFromOs = false
     const openFile = (file: { path: string; content: string }) => {
       const name = fileNameFromPath(file.path)
+      setLineEnding(detectLineEnding(file.content))
       const pathKey = file.path.toLocaleLowerCase()
       const existing = tabsRef.current.find((tab) => tab.filePath?.toLocaleLowerCase() === pathKey)
       if (existing) {
@@ -1544,7 +1797,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
       tabsRef.current = next
       setTabs(next)
       setActiveTabId(newTab.id)
-      historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0 })
+      historyMapRef.current.set(newTab.id, { stack: [file.content], index: 0, savedContent: file.content, lastPushAt: 0 })
       updateHistoryFlagsForTab(newTab.id)
       addRecentFile(name, file.path)
       localStorage.setItem(LAST_OPEN_FILE_KEY, file.path)
@@ -1564,28 +1817,47 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
       tabsRef.current = next
       setTabs(next)
       setActiveTabId(tab.id)
-      historyMapRef.current.set(tab.id, { stack: [tab.content], index: 0 })
+      historyMapRef.current.set(tab.id, { stack: [tab.content], index: 0, savedContent: tab.isDirty ? '' : tab.content, lastPushAt: 0 })
       updateHistoryFlagsForTab(tab.id)
     })
-    api.notifyReady()
 
-    // Give a file supplied by Windows/file association priority. Otherwise,
-    // restore the last document that was active in the previous app session.
-    const restoreTimer = window.setTimeout(async () => {
-      if (!shouldRestoreLastFile({
-        openedFromOs,
-        restoreAllowed: allowStartupRestoreRef.current,
-        initialTabId: initialTabIdRef.current,
-        tabs: tabsRef.current,
-      })) return
-      const lastPath = localStorage.getItem(LAST_OPEN_FILE_KEY)
-      if (!lastPath) return
-      const file = await api.openRecentFile(lastPath)
-      if (file) openFile(file)
-      else localStorage.removeItem(LAST_OPEN_FILE_KEY)
-    }, 120)
+    // Query main process deterministically BEFORE signaling ready so an OS
+    // file-association launch never races with last-session restore.
+    let restoreTimer = 0
+    const startHandshake = async () => {
+      const flags = await api.getStartupFlags?.().catch(() => null)
+      if (flags?.hasPendingFile || flags?.hasDetachedTab) {
+        allowStartupRestoreRef.current = false
+      }
+      api.notifyReady()
+      if (flags?.hasPendingFile || flags?.hasDetachedTab) return
+
+      restoreTimer = window.setTimeout(async () => {
+        if (cancelled || !shouldRestoreLastFile({
+          openedFromOs,
+          restoreAllowed: allowStartupRestoreRef.current,
+          initialTabId: initialTabIdRef.current,
+          tabs: tabsRef.current,
+        })) return
+        const lastPath = localStorage.getItem(LAST_OPEN_FILE_KEY)
+        if (!lastPath) return
+        const file = await api.openRecentFile(lastPath)
+        // Re-check after async IPC: if an OS file arrived while reading, do NOT
+        // reopen the previous file or steal focus from the newly opened file.
+        if (cancelled || !shouldRestoreLastFile({
+          openedFromOs,
+          restoreAllowed: allowStartupRestoreRef.current,
+          initialTabId: initialTabIdRef.current,
+          tabs: tabsRef.current,
+        })) return
+        if (file) openFile(file)
+        else localStorage.removeItem(LAST_OPEN_FILE_KEY)
+      }, 120)
+    }
+    void startHandshake()
 
     return () => {
+      cancelled = true
       window.clearTimeout(restoreTimer)
       unsubscribe()
       unsubscribeDetached()
@@ -1595,137 +1867,139 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
   // Update preferences can change without re-registering file/tab listeners
   // or re-running the startup restore sequence.
   useEffect(() => {
-    window.electronAPI?.configureUpdates(settings.autoCheckUpdates)
-  }, [settings.autoCheckUpdates])
+    window.electronAPI?.configureUpdates(settings.autoCheckUpdates, language)
+  }, [language, settings.autoCheckUpdates])
 
-  // ── Render ──
-  if (zenMode) {
-    return (
-      <div className="flex flex-col h-screen bg-white dark:bg-dark-bg">
-        <div className="flex flex-1 overflow-hidden">
-          {(displayMode === 'edit' || displayMode === 'split') && (
-            <div
-              style={{ width: displayMode === 'split' ? `${splitRatio * 100}%` : displayMode === 'edit' ? '100%' : 0 }}
-              className={displayMode === 'split' ? 'border-r border-whisper-border dark:border-dark-border' : ''}
-            >
-              <Editor
-                content={content}
-                onChange={handleContentChange}
-                onCursorChange={handleCursorChange}
-                onSelectionChange={handleSelectionChange}
-                textareaRef={textareaRef}
-                scrollSync={scrollSync}
-                onScroll={handleEditorScroll}
-                settings={settings}
-                onDropFile={handleDropFile}
-                onPasteImage={handlePasteImage}
-                onContextMenu={handleContextMenu}
-                searchMatches={searchVisible ? searchState.matches : []}
-                currentSearchMatch={searchState.currentMatch}
-              />
-            </div>
-          )}
-          {displayMode === 'split' && (
-            <Resizer onResize={(delta) => {
-              setSplitRatio((r) => Math.max(0.2, Math.min(0.8, r + delta / window.innerWidth)))
-            }} />
-          )}
-          {(displayMode === 'split' || displayMode === 'visual') && (
-            <div className="h-full overflow-hidden" style={{ width: displayMode === 'split' ? `${(1 - splitRatio) * 100}%` : '100%' }}>
-              <Preview
-                key={activeTab.id}
-                layoutMode={displayMode === 'split' ? 'split' : 'visual'}
-                content={content}
-                sourcePath={activeTab.filePath}
-                scrollSync={scrollSync}
-                onScroll={handlePreviewScroll}
-                settings={settings}
-                onHeadingClick={handleHeadingClick}
-                editable={displayMode === 'split' || displayMode === 'visual'}
-                onHtmlChange={handlePreviewHtmlChange}
-                syncSource={syncSource}
-                searchQuery={searchVisible ? searchState.query : ''}
-                searchCaseSensitive={searchState.caseSensitive}
-                searchUseRegex={searchState.useRegex}
-                currentSearchMatch={searchState.currentMatch}
-              />
-            </div>
-          )}
-        </div>
-        <SearchPanel
-          visible={searchVisible}
-          onClose={() => setSearchVisible(false)}
-          content={content}
-          onNavigate={handleSearchNavigate}
-          onReplace={handleSearchReplace}
-          onReplaceAll={handleSearchReplaceAll}
-          onSearchStateChange={setSearchState}
-        />
-        <ContextMenu
-          visible={contextMenu.visible}
-          x={contextMenu.x}
-          y={contextMenu.y}
-          items={contextMenuItems}
-          onClose={() => setContextMenu({ visible: false, x: 0, y: 0 })}
-        />
-        {/* Zen mode exit hint */}
-        <div className="fixed top-2 right-2 text-xs text-warm-gray-300 bg-white/80 dark:bg-dark-surface/80 px-2 py-1 rounded shadow-sm pointer-events-none">
-          按 F11 或 Esc 退出专注模式
-        </div>
-      </div>
-    )
-  }
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.onUpdateStatus) return
+    return api.onUpdateStatus((status) => setUpdateStatus(status))
+  }, [])
 
+  // Restore workspace folder tree on startup if previously opened
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.readWorkspaceTree || !workspaceRoot) return
+    api.readWorkspaceTree(workspaceRoot).then((tree) => setWorkspaceTree(tree)).catch(() => {})
+  }, [workspaceRoot])
+
+  // Watch open disk files for external modifications (e.g. git pull / AI edit)
+  const watchedPathsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.watchFile || !api?.unwatchFile) return
+    const desired = new Set(tabs.map((t) => t.filePath).filter((p): p is string => Boolean(p)))
+    for (const oldPath of Array.from(watchedPathsRef.current)) {
+      if (!desired.has(oldPath)) {
+        api.unwatchFile(oldPath)
+        watchedPathsRef.current.delete(oldPath)
+      }
+    }
+    for (const filePath of desired) {
+      if (!watchedPathsRef.current.has(filePath)) {
+        api.watchFile(filePath)
+        watchedPathsRef.current.add(filePath)
+      }
+    }
+  }, [tabs])
+
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.onExternalFileChange) return
+    return api.onExternalFileChange((file) => {
+      const target = tabsRef.current.find((t) => t.filePath?.toLowerCase() === file.path.toLowerCase())
+      if (!target || target.content === file.content) return
+      setExternalChange({ path: file.path, name: target.name, content: file.content })
+    })
+  }, [])
+
+  // Local crash-recovery snapshots: load on startup, save debounced while dirty, clear when clean
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.loadRecoveryDrafts) return
+    api.loadRecoveryDrafts().then((drafts) => {
+      if (Array.isArray(drafts) && drafts.length > 0) setRecoveryDrafts(drafts)
+    }).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const api = window.electronAPI
+    if (!api?.saveRecoveryDrafts) return
+    const dirtyTabs = tabs.filter((t) => t.isDirty)
+    const timer = window.setTimeout(() => {
+      const payload: RecoveryDraft[] = dirtyTabs.map((t) => ({
+        id: t.id,
+        name: t.name,
+        content: t.content,
+        filePath: t.filePath,
+        savedAt: Date.now(),
+      }))
+      void api.saveRecoveryDrafts?.(payload)
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [tabs])
+
+  // ── Render (Zen mode shares the same root so I18nProvider, modals, and close-confirm always work) ──
   return (
-    <I18nProvider key={language} language={language}><div className="flex flex-col h-screen bg-white dark:bg-dark-bg">
+    <I18nProvider language={language}><div className="flex flex-col h-screen bg-white dark:bg-dark-bg">
       {/* Title Bar */}
-      <TitleBar
-        fileName={activeTab.name}
-        isDirty={activeTab.isDirty}
-        theme={theme}
-        onToggleSidebar={() => setSidebarVisible(!sidebarVisible)}
-        onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-        onNewFile={handleNewFile}
-        onOpenFile={handleOpenFile}
-        onSave={handleSave}
-        onSaveAs={handleSaveAs}
-        onExportMD={handleExportMD}
-        onExportHTML={handleExportHTML}
-        onExportPDF={handleExportPDF}
-        onExportBackup={handleExportBackup}
-        onImportBackup={handleImportBackup}
-        onZenMode={() => setZenMode(true)}
-      />
+      {!zenMode && (
+        <TitleBar
+          fileName={activeTab.name}
+          isDirty={activeTab.isDirty}
+          theme={theme}
+          onToggleSidebar={() => setSidebarVisible(!sidebarVisible)}
+          onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+          onNewFile={handleNewFile}
+          onOpenFile={handleOpenFile}
+          onOpenFolder={window.electronAPI?.openFolderDialog ? handleOpenFolder : undefined}
+          onQuickOpen={() => setQuickOpenVisible(true)}
+          onSave={handleSave}
+          onSaveAs={handleSaveAs}
+          onExportMD={handleExportMD}
+          onExportHTML={handleExportHTML}
+          onExportPDF={handleExportPDF}
+          onExportPNG={window.electronAPI?.exportPNG ? handleExportPNG : undefined}
+          onCopyRichText={handleCopyRichText}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+          onZenMode={() => setZenMode(true)}
+        />
+      )}
 
       {/* Toolbar */}
-      <Toolbar
-        onAction={applyAction}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        displayMode={displayMode}
-        onModeChange={handleDisplayModeChange}
-        onSearchToggle={() => setSearchVisible(!searchVisible)}
-        currentHeadingLevel={currentHeadingLevel}
-        onSettings={() => setSettingsVisible(true)}
-        fontSize={settings.fontSize}
-        onFontSizeChange={(size) => setSettings((s) => ({ ...s, fontSize: size }))}
-        onShortcutHelp={() => setShortcutHelpVisible(true)}
-        onAbout={() => setAboutVisible(true)}
-      />
+      {!zenMode && (
+        <Toolbar
+          onAction={applyAction}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          displayMode={displayMode}
+          onModeChange={handleDisplayModeChange}
+          onSearchToggle={() => setSearchVisible(!searchVisible)}
+          currentHeadingLevel={currentHeadingLevel}
+          onSettings={() => setSettingsVisible(true)}
+          fontSize={settings.fontSize}
+          onFontSizeChange={(size) => setSettings((s) => ({ ...s, fontSize: size }))}
+          onShortcutHelp={() => setShortcutHelpVisible(true)}
+          onAbout={() => setAboutVisible(true)}
+        />
+      )}
 
       {/* Tab Bar */}
-      <TabBar
-        tabs={tabs}
-        activeTabId={activeTabId}
-        onTabClick={handleTabClick}
-        onTabClose={handleTabClose}
-        onTabRename={handleTabRename}
-        onNewTab={handleNewTab}
-        onTabReorder={handleTabReorder}
-        onTabDetach={handleTabDetach}
-      />
+      {!zenMode && (
+        <TabBar
+          tabs={tabs}
+          activeTabId={activeTabId}
+          onTabClick={handleTabClick}
+          onTabClose={handleTabClose}
+          onTabRename={handleTabRename}
+          onNewTab={handleNewTab}
+          onTabReorder={handleTabReorder}
+          onTabDetach={handleTabDetach}
+        />
+      )}
 
       {/* Search Panel */}
       <SearchPanel
@@ -1738,10 +2012,90 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
         onSearchStateChange={setSearchState}
       />
 
+      {/* Crash-recovery banner */}
+      {recoveryDrafts.length > 0 && (
+        <div className="flex items-center justify-between gap-3 border-b border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-200">
+          <span>检测到上次异常退出前的 {recoveryDrafts.length} 份未保存草稿，是否恢复？</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded bg-notion-blue px-2.5 py-1 text-white hover:bg-blue-600"
+              onClick={() => {
+                const restoredTabs: FileTab[] = recoveryDrafts.map((d) => ({
+                  id: genTabId(),
+                  name: d.name,
+                  content: d.content,
+                  filePath: d.filePath,
+                  isDirty: true,
+                }))
+                setTabs((prev) => {
+                  const next = isUntouchedStarterTab(prev) ? restoredTabs : [...prev, ...restoredTabs]
+                  tabsRef.current = next
+                  return next
+                })
+                restoredTabs.forEach((t) => historyMapRef.current.set(t.id, { stack: [t.content], index: 0, savedContent: '', lastPushAt: 0 }))
+                setActiveTabId(restoredTabs[0].id)
+                updateHistoryFlagsForTab(restoredTabs[0].id)
+                allowStartupRestoreRef.current = false
+                setRecoveryDrafts([])
+                void window.electronAPI?.clearRecoveryDrafts?.()
+                showNotice('success', '已恢复未保存草稿')
+              }}
+            >
+              恢复草稿
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10"
+              onClick={() => {
+                setRecoveryDrafts([])
+                void window.electronAPI?.clearRecoveryDrafts?.()
+              }}
+            >
+              忽略
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* External disk change banner */}
+      {externalChange && (
+        <div className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>磁盘上的「{externalChange.name}」已在外部修改。</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded bg-amber-600 px-2.5 py-1 text-white hover:bg-amber-700"
+              onClick={() => {
+                const target = tabsRef.current.find((t) => t.filePath?.toLowerCase() === externalChange.path.toLowerCase())
+                if (target) {
+                  syncSourceRef.current = 'editor'
+                  setSyncSource('editor')
+                  updateTabById(target.id, (t) => ({ ...t, content: externalChange.content, isDirty: false }))
+                  historyMapRef.current.set(target.id, { stack: [externalChange.content], index: 0, savedContent: externalChange.content, lastPushAt: 0 })
+                  if (target.id === activeTabId) updateHistoryFlagsForTab(target.id)
+                }
+                setExternalChange(null)
+                showNotice('success', '已重新加载最新文件内容')
+              }}
+            >
+              重新加载
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10"
+              onClick={() => setExternalChange(null)}
+            >
+              保留当前版本
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main content area */}
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        {sidebarVisible && (
+        {!zenMode && sidebarVisible && (
           <>
             <div style={{ width: `${sidebarWidth}px` }} className="flex-shrink-0">
               <Sidebar
@@ -1749,11 +2103,19 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
                 activeHeadingLine={activeHeadingLine}
                 onHeadingClick={handleHeadingClick}
                 fileName={activeTab.name}
+                activeFilePath={activeTab.filePath}
                 sidebarTab={sidebarTab}
                 onTabChange={setSidebarTab}
                 recentFiles={recentFiles}
                 onOpenRecent={handleOpenRecent}
                 onClearRecent={handleClearRecent}
+                workspaceName={workspaceName}
+                workspaceRoot={workspaceRoot}
+                workspaceTree={workspaceTree}
+                onOpenFolder={window.electronAPI?.openFolderDialog ? handleOpenFolder : undefined}
+                onRefreshWorkspace={handleRefreshWorkspace}
+                onOpenWorkspaceFile={handleOpenWorkspaceFile}
+                onCreateWorkspaceFile={handleCreateWorkspaceFile}
               />
             </div>
             <Resizer onResize={(delta) => setSidebarWidth((w) => Math.max(160, Math.min(500, w + delta)))} />
@@ -1802,6 +2164,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
                 layoutMode={displayMode === 'split' ? 'split' : 'visual'}
                 content={content}
                 sourcePath={activeTab.filePath}
+                dialect={dialect}
                 scrollSync={scrollSync}
                 onScroll={handlePreviewScroll}
                 settings={settings}
@@ -1813,6 +2176,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
                 searchCaseSensitive={searchState.caseSensitive}
                 searchUseRegex={searchState.useRegex}
                 currentSearchMatch={searchState.currentMatch}
+                onVisualAction={applyAction}
               />
             </div>
           )}
@@ -1820,19 +2184,75 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
       </div>
 
       {/* Status Bar */}
-      <StatusBar
-        wordCount={stats.words}
-        charCount={stats.chars}
-        lineCount={stats.lines}
-        cursorLine={cursorLine}
-        cursorColumn={cursorColumn}
-        encoding={encoding}
-        lineEnding={lineEnding}
-        dialect={dialect}
-        onEncodingChange={setEncoding}
-        onLineEndingChange={setLineEnding}
-        onDialectChange={setDialect}
-      />
+      {!zenMode && (
+        <StatusBar
+          wordCount={stats.words}
+          charCount={stats.chars}
+          lineCount={stats.lines}
+          cursorLine={cursorLine}
+          cursorColumn={cursorColumn}
+          encoding={encoding}
+          lineEnding={lineEnding}
+          dialect={dialect}
+          onEncodingChange={setEncoding}
+          onLineEndingChange={(ending) => setLineEnding(ending as LineEnding)}
+          onDialectChange={setDialect}
+        />
+      )}
+
+      {zenMode && (
+        <div className="fixed top-2 right-2 text-xs text-warm-gray-300 bg-white/80 dark:bg-dark-surface/80 px-2 py-1 rounded shadow-sm pointer-events-none">
+          按 F11 或 Esc 退出专注模式
+        </div>
+      )}
+
+      {/* Visual-mode Link insertion modal (replaces Electron-unsupported window.prompt) */}
+      {linkDialog.visible && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35" role="dialog" aria-modal="true" aria-labelledby="insert-link-title">
+          <form
+            className="w-[400px] rounded-xl bg-white p-6 shadow-2xl dark:bg-dark-panel"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const { url, text, range } = linkDialog
+              setLinkDialog({ visible: false, url: 'https://', text: '', range: null })
+              if (url.trim()) {
+                restorePreviewRange(range)
+                rtLink(url.trim(), text.trim() || undefined)
+              }
+            }}
+          >
+            <h2 id="insert-link-title" className="text-lg font-semibold text-notion-text dark:text-dark-text">插入超链接</h2>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs text-notion-text-secondary dark:text-dark-text-secondary mb-1">链接地址</label>
+                <input
+                  type="url"
+                  required
+                  autoFocus
+                  value={linkDialog.url}
+                  onChange={(e) => setLinkDialog((prev) => ({ ...prev, url: e.target.value }))}
+                  placeholder="https://"
+                  className="w-full rounded-md border border-whisper-border dark:border-dark-border bg-transparent px-3 py-1.5 text-sm outline-none focus:border-notion-blue"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-notion-text-secondary dark:text-dark-text-secondary mb-1">显示文本（可选）</label>
+                <input
+                  type="text"
+                  value={linkDialog.text}
+                  onChange={(e) => setLinkDialog((prev) => ({ ...prev, text: e.target.value }))}
+                  placeholder="链接文本"
+                  className="w-full rounded-md border border-whisper-border dark:border-dark-border bg-transparent px-3 py-1.5 text-sm outline-none focus:border-notion-blue"
+                />
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-3">
+              <button type="button" className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" onClick={() => setLinkDialog({ visible: false, url: 'https://', text: '', range: null })}>取消</button>
+              <button type="submit" className="rounded-md bg-notion-blue px-4 py-2 text-sm text-white hover:bg-blue-600">插入</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Modals */}
       <SettingsPanel
@@ -1842,7 +2262,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
         onClose={() => setSettingsVisible(false)}
         language={language}
         onLanguageChange={setLanguage}
-        onCheckForUpdates={() => window.electronAPI?.checkForUpdates()}
+        onCheckForUpdates={() => window.electronAPI?.checkForUpdates(language)}
       />
       <ShortcutHelp
         visible={shortcutHelpVisible}
@@ -1852,7 +2272,37 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
         visible={aboutVisible}
         onClose={() => setAboutVisible(false)}
         version={pkg.version}
+        onCheckForUpdates={window.electronAPI ? () => window.electronAPI?.checkForUpdates(language) : undefined}
       />
+      <QuickOpenModal
+        visible={quickOpenVisible}
+        onClose={() => setQuickOpenVisible(false)}
+        tabs={tabs}
+        workspaceTree={workspaceTree}
+        workspaceRoot={workspaceRoot}
+        recentFiles={recentFiles}
+        onSelectTab={handleTabClick}
+        onSelectFilePath={handleOpenWorkspaceFile}
+      />
+      {pendingCloseTabId && (() => {
+        const pendingTab = tabs.find((tab) => tab.id === pendingCloseTabId)
+        if (!pendingTab) return null
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35" role="dialog" aria-modal="true" aria-labelledby="tab-close-confirm-title">
+            <div className="w-[420px] rounded-xl bg-white p-6 shadow-2xl dark:bg-dark-panel">
+              <h2 id="tab-close-confirm-title" className="text-lg font-semibold text-notion-text dark:text-dark-text">保存更改后关闭标签页？</h2>
+              <p className="mt-2 text-sm text-notion-text-secondary dark:text-dark-text-secondary">
+                “{pendingTab.name}” 有未保存的修改。直接关闭将丢失这些更改。
+              </p>
+              <div className="mt-6 flex justify-end gap-3">
+                <button className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" disabled={tabCloseSaving} onClick={() => setPendingCloseTabId(null)}>取消</button>
+                <button className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" disabled={tabCloseSaving} onClick={() => { setPendingCloseTabId(null); closeTabImmediately(pendingTab.id) }}>不保存关闭</button>
+                <button className="rounded-md bg-notion-blue px-4 py-2 text-sm text-white hover:bg-blue-600 disabled:opacity-60" disabled={tabCloseSaving} onClick={savePendingTabAndClose}>{tabCloseSaving ? '正在保存…' : '保存并关闭'}</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
       {closeConfirmVisible && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35" role="dialog" aria-modal="true" aria-labelledby="close-confirm-title">
           <div className="w-[420px] rounded-xl bg-white p-6 shadow-2xl dark:bg-dark-panel">
@@ -1865,7 +2315,7 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
             </ul>
             <div className="mt-6 flex justify-end gap-3">
               <button className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" disabled={closeSaving} onClick={() => { setCloseConfirmVisible(false); window.electronAPI?.cancelClose() }}>取消</button>
-              <button className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" disabled={closeSaving} onClick={() => window.electronAPI?.confirmClose()}>不保存退出</button>
+              <button className="rounded-md px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-white/10" disabled={closeSaving} onClick={() => { void window.electronAPI?.clearRecoveryDrafts?.(); window.electronAPI?.confirmClose() }}>不保存退出</button>
               <button className="rounded-md bg-notion-blue px-4 py-2 text-sm text-white hover:bg-blue-600 disabled:opacity-60" disabled={closeSaving} onClick={saveAllAndClose}>{closeSaving ? '正在保存…' : '保存并退出'}</button>
             </div>
           </div>
@@ -1878,6 +2328,82 @@ blockquote { border-left: 3px solid #0075de; padding-left: 16px; color: #615d59;
         items={contextMenuItems}
         onClose={() => setContextMenu({ visible: false, x: 0, y: 0 })}
       />
+      {updateStatus.state !== 'idle' && updateStatus.state !== 'available' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-10 right-4 z-[115] w-[320px] rounded-xl border border-whisper-border dark:border-dark-border bg-white dark:bg-dark-panel p-3.5 shadow-2xl"
+        >
+          {updateStatus.state === 'checking' && (
+            <div className="flex items-center gap-2.5 text-sm text-near-black dark:text-dark-text">
+              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-notion-blue border-t-transparent" />
+              <span>正在检查新版本…</span>
+            </div>
+          )}
+          {updateStatus.state === 'downloading' && (
+            <div>
+              <div className="flex items-center justify-between text-xs font-medium text-near-black dark:text-dark-text">
+                <span>正在后台下载 MarkDesk {updateStatus.version ? `v${updateStatus.version}` : ''}</span>
+                <span className="tabular-nums text-notion-blue dark:text-blue-400">{updateStatus.percent ?? 0}%</span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-white/10">
+                <div
+                  className="h-full rounded-full bg-notion-blue transition-all duration-200"
+                  style={{ width: `${Math.max(2, Math.min(100, updateStatus.percent ?? 0))}%` }}
+                />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-warm-gray-400 tabular-nums">
+                <span>
+                  {updateStatus.total
+                    ? `${(updateStatus.transferred! / 1048576).toFixed(1)} / ${(updateStatus.total / 1048576).toFixed(1)} MB`
+                    : '正在连接下载服务器…'}
+                </span>
+                <span>
+                  {updateStatus.bytesPerSecond
+                    ? `${(updateStatus.bytesPerSecond / 1048576).toFixed(2)} MB/s`
+                    : ''}
+                </span>
+              </div>
+            </div>
+          )}
+          {updateStatus.state === 'downloaded' && (
+            <div>
+              <div className="text-sm font-medium text-near-black dark:text-dark-text">
+                MarkDesk {updateStatus.version ? `v${updateStatus.version}` : ''} 已下载完成
+              </div>
+              <p className="mt-1 text-xs text-warm-gray-400">可立即重启安装，或在退出应用时自动安装。</p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="rounded-md px-2.5 py-1 text-xs text-warm-gray-500 hover:bg-gray-100 dark:hover:bg-white/10"
+                  onClick={() => setUpdateStatus({ state: 'idle' })}
+                >
+                  稍后安装
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md bg-notion-blue px-3 py-1 text-xs font-medium text-white hover:bg-blue-600"
+                  onClick={() => window.electronAPI?.installUpdate?.()}
+                >
+                  立即重启安装
+                </button>
+              </div>
+            </div>
+          )}
+          {updateStatus.state === 'error' && (
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs text-red-600 dark:text-red-400">{updateStatus.message || '更新下载失败，请稍后重试。'}</div>
+              <button
+                type="button"
+                className="text-xs text-warm-gray-400 hover:text-near-black dark:hover:text-dark-text"
+                onClick={() => setUpdateStatus({ state: 'idle' })}
+              >
+                关闭
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {notice && <div role="status" className={`fixed bottom-12 left-1/2 z-[110] -translate-x-1/2 rounded-lg px-4 py-2 text-sm shadow-lg ${notice.kind === 'error' ? 'bg-red-600 text-white' : 'bg-gray-900 text-white'}`}>{notice.text}</div>}
     </div></I18nProvider>
   )
