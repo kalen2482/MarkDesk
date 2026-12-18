@@ -10,7 +10,7 @@ All notable changes to MarkDesk are documented here.
 
 #### 架构升级（Rust + Tauri 2）
 
-- **桌面端内核全面迁移至 Rust + Tauri 2**：复用系统原生 WebView2 渲染引擎，取代 Electron 内置 Chromium，安装包体积从 71 MB 断崖式降至约 5~8 MB，内存占用与冷启动速度显著优化。
+- **桌面端内核全面迁移至 Rust + Tauri 2**：复用系统原生 WebView2 渲染引擎，取代 Electron 内置 Chromium；Windows 安装包从 `v0.3.0` 的 **104.80 MB** / `v0.4.0` 的 **71.02 MB** 断崖式降至 **4.30 MB**（缩减 **93.9%**），同机实测应用内存占用从 **215.1 MB**（4 进程）降至 **8.1 MB**（降低 **96.2%**）。
 - **全功能零损失完整迁移**：文件读写与系统对话框、`.md/.markdown/.mdx` 文件关联与单实例拉起、本地文件夹工作区目录树、基于 `notify` 的外部文件变更监听、本地异常崩溃自动恢复、`assets/` 图片相对路径复制、PDF / 长图 PNG 导出、多窗口标签页拖出分离、未保存关闭确认守卫及在线更新检查均已由 Rust 原生实现。
 - **前端桥接层无缝兼容**：新增 `src/utils/desktopBridge.ts` 统一封装 Tauri 2 `invoke`/`listen` 与 `convertFileSrc`，保留完整 React 编辑与排版体验。
 
