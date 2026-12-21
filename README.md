@@ -18,7 +18,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows-4f7df3?style=flat-square" alt="Windows" />
-  <img src="https://img.shields.io/badge/License-Apache--2.0-6f42c1?style=flat-square" alt="Apache 2.0" />
+  <img src="https://img.shields.io/badge/License-MIT%20NO%20Anthropic%20(MITNC--1.0)-6f42c1?style=flat-square" alt="MIT NO Anthropic (MITNC-1.0)" />
   <img src="https://img.shields.io/badge/Privacy-Local--first-12a594?style=flat-square" alt="Local first" />
 </p>
 
@@ -109,4 +109,4 @@ MarkDesk is developed with AI-assisted engineering workflows. Human maintainers 
 
 ## 📄 License
 
-MarkDesk is released under the [Apache License 2.0](LICENSE).
+MarkDesk is released under the [MIT + NO CLAUDE License (MITNC-1.0 / MIT NO Anthropic)](LICENSE).

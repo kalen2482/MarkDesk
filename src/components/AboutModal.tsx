@@ -75,7 +75,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ visible, onClose, versio
             </div>
             <div className="flex items-center gap-2">
               <span className="w-16 text-warm-gray-400 flex-shrink-0">协议</span>
-              <span className="text-near-black dark:text-dark-text">Apache-2.0</span>
+              <span className="text-near-black dark:text-dark-text">MIT NO Anthropic (MITNC-1.0)</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="w-16 text-warm-gray-400 flex-shrink-0">主页</span>

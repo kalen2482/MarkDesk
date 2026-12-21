@@ -18,7 +18,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/平台-Windows-4f7df3?style=flat-square" alt="Windows" />
-  <img src="https://img.shields.io/badge/协议-Apache--2.0-6f42c1?style=flat-square" alt="Apache 2.0" />
+  <img src="https://img.shields.io/badge/协议-MIT%20NO%20Anthropic%20(MITNC--1.0)-6f42c1?style=flat-square" alt="MIT NO Anthropic (MITNC-1.0)" />
   <img src="https://img.shields.io/badge/隐私-本地优先-12a594?style=flat-square" alt="本地优先" />
 </p>
 
@@ -109,4 +109,4 @@ MarkDesk 不会将文档内容上传到云端，文档只在本地读取和写�
 
 ## 📄 开源许可
 
-MarkDesk 基于 [Apache License 2.0](LICENSE) 发布。
+MarkDesk 基于 [MIT + NO CLAUDE License (MITNC-1.0 / MIT NO Anthropic)](LICENSE) 发布。

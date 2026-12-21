@@ -3,7 +3,7 @@ name = "markdesk"
 version = "0.5.0"
 description = "A lightweight, local-first Markdown editor powered by Rust + Tauri 2."
 authors = ["Apple"]
-license = "Apache-2.0"
+license-file = "../LICENSE"
 repository = "https://github.com/kalen2482/MarkDesk"
 edition = "2021"
 

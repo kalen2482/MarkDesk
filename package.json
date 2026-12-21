@@ -9,7 +9,7 @@
     "type": "git",
     "url": "https://github.com/kalen2482/MarkDesk.git"
   },
-  "license": "Apache-2.0",
+  "license": "LicenseRef-MITNC-1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
