@@ -3,6 +3,7 @@ import { renderMarkdown } from '../utils/markdown'
 import { highlightCodeBlocks } from '../utils/codeHighlight'
 import { htmlToMarkdown } from '../utils/htmlToMarkdown'
 import { selectPastedMarkdown } from '../utils/clipboardMarkdown'
+import { buildPreviewCopyPayload } from '../utils/previewCopy'
 import { dispatchRtAction } from '../utils/richTextActions'
 import { translateUiText, useI18n } from '../i18n'
 import '../styles/preview.css'
@@ -619,6 +620,25 @@ export const Preview: React.FC<PreviewProps> = ({
     }
   }, [dialect, editable, onHtmlChange, sourcePath])
 
+  // Preserve CSS list markers (1., 2., -, - [x]) when copying selections from
+  // Preview/Visual mode, since browsers omit `::marker` pseudo-elements from
+  // `text/plain` clipboard output by default.
+  const handleCopy = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
+    const preview = previewRef.current
+    if (!preview) return
+    const selection = window.getSelection()
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    if (!preview.contains(range.commonAncestorContainer)) return
+
+    const payload = buildPreviewCopyPayload(range, preview)
+    if (!payload) return
+
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', payload.plainText)
+    e.clipboardData.setData('text/html', payload.html)
+  }, [])
+
   // Cleanup debounce timer
   useEffect(() => {
     return () => {
@@ -707,6 +727,7 @@ export const Preview: React.FC<PreviewProps> = ({
         contentEditable={editable}
         suppressContentEditableWarning
         onInput={handleInput}
+        onCopy={handleCopy}
         onCut={handleCut}
         onPaste={handlePaste}
         onKeyDown={handleKeyDown}

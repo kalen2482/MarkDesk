@@ -2,6 +2,22 @@
 
 All notable changes to MarkDesk are documented here.
 
+## [0.5.1] - 2026-12-29
+
+### 中文
+
+#### 修复与改进
+
+- **修复预览 / 可视化模式复制丢失列表序号与项目符号**：拦截预览区 `onCopy` 事件，复制选区时自动保留有序列表序号（`1.` `2.` `3.`，支持从中间某条开始选区的真实起始编号）、无序列表符号（`- `）、任务列表勾选状态（`- [x] ` / `- [ ] `）及嵌套缩进，粘贴到微信、记事本、OA 或富文本编辑器均完整保留序号。
+- **许可协议更新**：软件许可协议与「关于」弹窗同步更新为 `MIT NO Anthropic (MITNC-1.0)`。
+
+### English
+
+#### Fixed and improved
+
+- **Preserve list numbers and bullets when copying from Preview / Visual mode**: Intercepts `onCopy` in the preview pane to include ordered list numbering (`1.`, `2.`, `3.`, preserving true starting index on partial selections), unordered bullets (`- `), task checkboxes (`- [x] ` / `- [ ] `), and nested indentation in both `text/plain` and `text/html` clipboard payloads.
+- **License update**: Updated project license and About modal to `MIT NO Anthropic (MITNC-1.0)`.
+
 ## [0.5.0] - 2026-12-18
 
 > **升级提示 / Upgrade Notice**：v0.5.0 已将桌面底层架构从 Electron 重构迁移为 Rust + Tauri 2，**从 v0.4.0 及更早版本升级时请先卸载旧版 MarkDesk，再重新安装 v0.5.0**。
